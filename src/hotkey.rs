@@ -20,9 +20,8 @@
 //!      It needs read access to the input devices — typically membership of the
 //!      `input` group (`sudo usermod -aG input $USER` + re-login).
 //!
-//! The default backend is [`HotkeyBackend::Auto`]: try evdev first (a direct key
-//! when /dev/input is readable), else the portal. Failures are logged, never fatal —
-//! the rest of the app keeps working even if no hotkey could be installed.
+//! The default backend is [`HotkeyBackend::Auto`]: try the portal first on
+//! Hyprland and evdev first elsewhere. Failures leave the tray usable.
 //!
 //! Entry points:
 //!   * [`spawn`]      — convenience: `Auto` backend, default evdev key.
@@ -75,7 +74,7 @@ impl FromStr for HotkeyMode {
 /// Which listener implementation to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyBackend {
-    /// Try evdev (direct key), fall back to the portal. (Default.)
+    /// Prefer the compositor binding on Hyprland and evdev elsewhere.
     Auto,
     /// XDG GlobalShortcuts portal only.
     Portal,
@@ -133,7 +132,7 @@ impl HotkeyHandle {
 
     fn signal_stop(&self) {
         self.inner.running.store(false, Ordering::SeqCst);
-        self.inner.notify.notify_waiters();
+        self.inner.notify.notify_one();
     }
 }
 
@@ -208,6 +207,16 @@ fn run_controller(
         HotkeyBackend::Evdev => {
             if let Err(e) = run_evdev(&shared, &engine, mode, &evdev_key) {
                 tracing::error!("evdev hotkey unavailable: {e:#}");
+            }
+        }
+        HotkeyBackend::Auto if crate::is_hyprland() => {
+            if let Err(e_portal) = run_portal(&shared, &engine, mode, Some(trigger)) {
+                if shared.running.load(Ordering::SeqCst) {
+                    tracing::warn!("Hyprland GlobalShortcuts portal unavailable ({e_portal:#}); trying evdev");
+                    if let Err(e_evdev) = run_evdev(&shared, &engine, mode, &evdev_key) {
+                        tracing::error!("no global hotkey available (portal: {e_portal:#}; evdev: {e_evdev})");
+                    }
+                }
             }
         }
         HotkeyBackend::Auto => {
@@ -312,15 +321,13 @@ async fn portal_loop(
     // portal otherwise leaves a registered shortcut unassigned (the user would
     // have to bind it in System Settings); `setForeignShortcut` is the same call
     // that UI makes, and a real keypress on the bound key then fires dictation.
-    if let Some(t) = trigger {
+    if crate::is_hyprland() {
+        tracing::info!("Hyprland shortcut registered as dev.altic.FluidSiren:{SHORTCUT_ID}; bind it with Hyprland's global dispatcher");
+    } else if let Some(t) = trigger {
         set_portal_shortcut(t);
     }
 
-    // For toggle mode we track recording state ourselves; the portal only tells
-    // us "the shortcut fired".
-    let mut recording = false;
-
-    loop {
+    while shared.running.load(Ordering::SeqCst) {
         tokio::select! {
             // Shutdown requested via the handle.
             _ = shared.notify.notified() => {
@@ -330,10 +337,7 @@ async fn portal_loop(
                 match ev {
                     Some(a) if a.shortcut_id() == SHORTCUT_ID => {
                         match mode {
-                            HotkeyMode::Toggle => {
-                                recording = !recording;
-                                if recording { engine.start(); } else { engine.stop(); }
-                            }
+                            HotkeyMode::Toggle => engine.toggle(),
                             HotkeyMode::PushToTalk => {
                                 engine.start();
                             }
@@ -357,10 +361,6 @@ async fn portal_loop(
                     None => break,
                 }
             }
-        }
-
-        if !shared.running.load(Ordering::SeqCst) {
-            break;
         }
     }
 
@@ -451,9 +451,6 @@ fn run_evdev(
         ));
     }
 
-    // Shared recording flag for toggle mode, shared across all device threads so
-    // pressing the key on any keyboard toggles the same state.
-    let recording = Arc::new(AtomicBool::new(false));
     // Keep the reader handles so we can join them on shutdown — otherwise a rebind
     // (which drops the old handle and spawns a fresh listener) would leak the old
     // readers.
@@ -462,11 +459,10 @@ fn run_evdev(
     for (path, device) in matched {
         let shared = shared.clone();
         let engine = engine.clone();
-        let recording = recording.clone();
         let path_dbg = path.clone();
         let spawn_res = std::thread::Builder::new()
             .name("hotkey-evdev".into())
-            .spawn(move || evdev_reader(shared, engine, mode, key, recording, device));
+            .spawn(move || evdev_reader(shared, engine, mode, key, device));
         match spawn_res {
             Ok(h) => {
                 tracing::info!("evdev hotkey: watching {} for {:?}", path_dbg.display(), key);
@@ -618,6 +614,9 @@ fn normalize_base_key(k: &str) -> String {
 /// — the same call System Settings makes. Makes a settings rebind / startup
 /// self-bind take effect on a real keypress. Best-effort and non-fatal.
 pub fn set_portal_shortcut(shortcut: &str) {
+    if crate::is_hyprland() {
+        return;
+    }
     let Some(qt) = Shortcut::parse(shortcut).and_then(|sc| qt_keycode(&sc)) else {
         tracing::warn!("no Qt keycode for hotkey '{shortcut}'; portal binding not updated");
         return;
@@ -717,7 +716,6 @@ fn evdev_reader(
     engine: DictationEngine,
     mode: HotkeyMode,
     key: evdev::Key,
-    recording: Arc<AtomicBool>,
     mut device: evdev::Device,
 ) {
     use evdev::InputEventKind;
@@ -771,15 +769,7 @@ fn evdev_reader(
             // value: 1 = press (key-down), 0 = release (key-up), 2 = autorepeat.
             match event.value() {
                 1 => match mode {
-                    HotkeyMode::Toggle => {
-                        // Flip shared state: true->recording started.
-                        let was = recording.fetch_xor(true, Ordering::SeqCst);
-                        if was {
-                            engine.stop();
-                        } else {
-                            engine.start();
-                        }
-                    }
+                    HotkeyMode::Toggle => engine.toggle(),
                     HotkeyMode::PushToTalk => engine.start(),
                 },
                 0 => {

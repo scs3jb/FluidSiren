@@ -5,6 +5,7 @@
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
@@ -13,6 +14,7 @@ pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
 pub struct Recorder {
     stream: cpal::Stream,
     buffer: Arc<Mutex<Vec<f32>>>,
+    level: Arc<AtomicU32>,
     src_rate: u32,
 }
 
@@ -32,18 +34,23 @@ impl Recorder {
         tracing::info!(device = %name, rate = src_rate, channels, "capturing");
 
         let buffer: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let level = Arc::new(AtomicU32::new(0));
         let config: cpal::StreamConfig = supported.config();
         let err_fn = |e| tracing::error!("audio stream error: {e}");
 
         // Downmix interleaved frames to mono and accumulate.
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => build_stream::<f32>(&device, &config, channels, buffer.clone(), err_fn)?,
-            SampleFormat::I16 => build_stream::<i16>(&device, &config, channels, buffer.clone(), err_fn)?,
-            SampleFormat::U16 => build_stream::<u16>(&device, &config, channels, buffer.clone(), err_fn)?,
+            SampleFormat::F32 => build_stream::<f32>(&device, &config, channels, buffer.clone(), level.clone(), err_fn)?,
+            SampleFormat::I16 => build_stream::<i16>(&device, &config, channels, buffer.clone(), level.clone(), err_fn)?,
+            SampleFormat::U16 => build_stream::<u16>(&device, &config, channels, buffer.clone(), level.clone(), err_fn)?,
             other => return Err(anyhow!("unsupported sample format: {other:?}")),
         };
         stream.play().context("starting audio stream")?;
-        Ok(Self { stream, buffer, src_rate })
+        Ok(Self { stream, buffer, level, src_rate })
+    }
+
+    pub fn level(&self) -> Arc<AtomicU32> {
+        self.level.clone()
     }
 
     /// Stop capturing and return mono f32 samples resampled to 16 kHz.
@@ -59,6 +66,7 @@ fn build_stream<T>(
     config: &cpal::StreamConfig,
     channels: usize,
     buffer: Arc<Mutex<Vec<f32>>>,
+    level: Arc<AtomicU32>,
     err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
 ) -> Result<cpal::Stream>
 where
@@ -69,9 +77,18 @@ where
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
             let mut buf = buffer.lock().unwrap();
-            for frame in data.chunks(channels) {
+            let mut amplitude = 0.0;
+            for frame in data.chunks_exact(channels) {
                 let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
-                buf.push(sum / channels as f32);
+                let mono = sum / channels as f32;
+                amplitude += mono.abs();
+                buf.push(mono);
+            }
+            let frames = data.len() / channels;
+            if frames > 0 {
+                let previous = f32::from_bits(level.load(Ordering::Relaxed));
+                let smoothed = previous * 0.6 + amplitude / frames as f32 * 0.4;
+                level.store(smoothed.to_bits(), Ordering::Relaxed);
             }
         },
         err_fn,

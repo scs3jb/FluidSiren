@@ -1,71 +1,117 @@
-//! Controls the external `fluidsiren-overlay` process — the bottom-center
-//! recording overlay (GTK4 + wlr-layer-shell, which Slint/winit can't do here).
-//!
-//! It's spawned while recording and killed when idle, so it "disappears when not
-//! recording". Status updates are sent over the child's stdin.
+//! Keep the GTK layer-shell overlay ready while the dictation app is running.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::Duration;
 
-#[derive(Default)]
 pub struct OverlayController {
-    running: Mutex<Option<Running>>,
+    tx: Sender<Update>,
 }
 
-struct Running {
-    child: Child,
-    stdin: ChildStdin,
+enum Update {
+    Recording(Arc<AtomicU32>),
+    Transcribing,
+    Idle,
 }
 
 impl OverlayController {
     pub fn new() -> Self {
-        Self::default()
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("overlay-controller".into())
+            .spawn(move || run(rx))
+            .expect("spawn overlay controller");
+        Self { tx }
     }
 
-    /// Path to the overlay binary, installed alongside the main binary.
-    fn bin() -> Option<std::path::PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.join("fluidsiren-overlay"))
+    pub fn show_recording(&self, level: Arc<AtomicU32>) {
+        let _ = self.tx.send(Update::Recording(level));
     }
 
-    /// Show the overlay (spawn if needed) in the "recording" state.
-    pub fn show_recording(&self) {
-        let mut guard = self.running.lock().unwrap();
-        if let Some(r) = guard.as_mut() {
-            let _ = writeln!(r.stdin, "recording");
-            let _ = r.stdin.flush();
-            return;
-        }
-        let Some(bin) = Self::bin() else { return };
-        match Command::new(&bin).stdin(Stdio::piped()).spawn() {
-            Ok(mut child) => match child.stdin.take() {
-                Some(stdin) => *guard = Some(Running { child, stdin }),
-                None => {
-                    let _ = child.kill();
-                }
-            },
-            Err(e) => tracing::warn!("overlay spawn failed ({}): {e}", bin.display()),
-        }
-    }
-
-    /// Switch the (already shown) overlay to the "transcribing" state.
     pub fn set_transcribing(&self) {
-        let mut guard = self.running.lock().unwrap();
-        if let Some(r) = guard.as_mut() {
-            let _ = writeln!(r.stdin, "transcribing");
-            let _ = r.stdin.flush();
-        }
+        let _ = self.tx.send(Update::Transcribing);
     }
 
-    /// Hide the overlay (it exits and disappears).
     pub fn hide(&self) {
-        let mut guard = self.running.lock().unwrap();
-        if let Some(mut r) = guard.take() {
-            let _ = writeln!(r.stdin, "quit");
-            let _ = r.stdin.flush();
-            let _ = r.child.kill(); // ensure it's gone even if it ignored stdin
-            let _ = r.child.wait(); // reap
+        let _ = self.tx.send(Update::Idle);
+    }
+}
+
+struct Overlay {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Overlay {
+    fn spawn() -> io::Result<Self> {
+        let exe = std::env::current_exe()?;
+        let mut child = Command::new(exe.with_file_name("fluidsiren-overlay"))
+            .arg("--hidden")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let stdin = child.stdin.take().expect("overlay stdin is piped");
+        Ok(Self { child, stdin })
+    }
+
+    fn send(&mut self, message: std::fmt::Arguments<'_>) -> io::Result<()> {
+        writeln!(self.stdin, "{message}")
+    }
+}
+
+fn spawn_overlay() -> Option<Overlay> {
+    Overlay::spawn().map_err(|error| tracing::warn!("overlay start failed: {error}")).ok()
+}
+
+fn run(rx: Receiver<Update>) {
+    let mut overlay = spawn_overlay();
+    let mut level: Option<Arc<AtomicU32>> = None;
+    loop {
+        let update = if level.is_some() {
+            rx.recv_timeout(Duration::from_millis(33))
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        let result = match update {
+            Ok(Update::Recording(new_level)) => {
+                if let Some(old) = overlay.as_mut() {
+                    if !matches!(old.child.try_wait(), Ok(None)) {
+                        overlay = None;
+                    }
+                }
+                if overlay.is_none() {
+                    overlay = spawn_overlay();
+                }
+                level = overlay.as_ref().map(|_| new_level);
+                overlay.as_mut().map(|o| o.send(format_args!("recording")))
+            }
+            Ok(Update::Transcribing) => {
+                level = None;
+                overlay.as_mut().map(|o| o.send(format_args!("transcribing")))
+            }
+            Ok(Update::Idle) => {
+                level = None;
+                overlay.as_mut().map(|o| o.send(format_args!("idle")))
+            }
+            Err(RecvTimeoutError::Timeout) => overlay.as_mut().zip(level.as_ref()).map(|(o, level)| {
+                let amplitude = f32::from_bits(level.load(Ordering::Relaxed));
+                o.send(format_args!("level {amplitude}"))
+            }),
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Some(Err(error)) = result {
+            tracing::warn!("overlay command failed: {error}");
+            level = None;
+            if let Some(Overlay { mut child, stdin }) = overlay.take() {
+                drop(stdin);
+                let _ = child.wait();
+            }
         }
+    }
+    if let Some(Overlay { mut child, stdin }) = overlay {
+        drop(stdin);
+        let _ = child.wait();
     }
 }

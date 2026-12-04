@@ -4,14 +4,14 @@
 > from-scratch successor to **plasma-s2t-whisperx** — a leaner, native take that
 > replaces and improves on it. Because Linux deserves nice things too.
 
-Local, private **English** voice-to-text dictation for **Wayland / KDE Plasma**.
+Local, private **English** voice-to-text dictation for **KDE Plasma and Hyprland**.
 Press a hotkey, talk, and your speech is transcribed on-device (Whisper or
 Parakeet) and typed into whatever window is focused — with an optional local-LLM
 cleanup pass and a live waveform overlay. Nothing leaves your machine.
 
 - **On-device ASR** — **Parakeet TDT** (fast, accurate English; NVIDIA NeMo via sherpa-onnx) or **Whisper** (`whisper.cpp`). Pick in Settings. CPU by default; CUDA / Vulkan opt-in.
-- **Global hotkey** — self-binds on startup via the XDG GlobalShortcuts portal (KDE), rebindable from Settings; optional direct evdev key with push-to-talk.
-- **Types into any app** — via `ydotool` (uinput), which works under KWin.
+- **Global hotkey** — binds from Settings on KDE or from compositor config on Hyprland. A direct evdev key is also available.
+- **Types into the focused window** — via `wtype` on Hyprland or `ydotool` on KDE. Each completed transcript also replaces the clipboard text so you can paste it again.
 - **Optional cleanup** — local LLM via Ollama fixes punctuation/casing/fillers; degrades gracefully if absent.
 - **Tray + overlay** — KDE StatusNotifierItem tray; a bottom-center GTK4 `layer-shell` pill with a live mic waveform while recording.
 
@@ -37,13 +37,31 @@ alongside `--purge` to remove everything but keep `~/.config/fluidsiren`).
 
 ### The hotkey
 
-FluidSiren **self-binds your hotkey on startup** (default **F12**) through KDE's
-GlobalShortcuts portal — it works out of the box, no System Settings step. Press it
-to start/stop dictation.
+On **KDE**, FluidSiren binds your hotkey on startup through the GlobalShortcuts
+portal. Press **F12** by default to start or stop dictation.
 
 To **change it**: tray → **Settings…** → *Dictation hotkey* → click the box and
 press the key or combo you want (e.g. `Ctrl+Shift+D`, `Meta+Space`), then **Save**.
 The change applies live.
+
+On **Hyprland**, install `xdg-desktop-portal-hyprland` and add the binding to
+your Hyprland config. Change the key there when needed.
+
+```lua
+-- hyprland.lua
+hl.bind("F12", hl.dsp.global("dev.altic.FluidSiren:toggle_dictation"))
+```
+
+```ini
+# hyprland.conf on older Hyprland versions
+bind = , F12, global, dev.altic.FluidSiren:toggle_dictation
+```
+
+Reload the Hyprland config, start FluidSiren, and check that
+`hyprctl globalshortcuts` lists `dev.altic.FluidSiren:toggle_dictation`.
+
+The blue waveform means FluidSiren is processing the previous recording.
+Wait for it to disappear before starting another dictation.
 
 **Advanced — a direct evdev key** (bypasses the portal, supports true
 push-to-talk) needs read access to input devices:
@@ -52,18 +70,21 @@ push-to-talk) needs read access to input devices:
 sudo usermod -aG input $USER   # then log out and back in
 ```
 
-With `hotkey_backend = "auto"` (default) FluidSiren then grabs the key directly via
-evdev when it can; otherwise it falls back to the portal. (evdev reads the key
-passively, so pick one no app uses; `hotkey_mode = "push_to_talk"` works here.)
+Set `hotkey_backend = "evdev"` to use a single key directly. In `auto` mode,
+Hyprland tries the portal first and KDE tries evdev first. Evdev reads the key
+passively, so pick one no app uses.
 
 ## Requirements
 
-- **Wayland + KDE Plasma** (KWin), PipeWire audio.
-- **ydotool** + a running `ydotoold`, with `/dev/uinput` access (the logind uaccess
+- **Wayland** with KDE Plasma or Hyprland, plus PipeWire audio.
+- **Hyprland** uses `wtype` for typing.
+- **KDE** uses **ydotool** + a running `ydotoold`, with `/dev/uinput` access (the logind uaccess
   ACL usually grants this; check `getfacl /dev/uinput`).
+- **wl-clipboard** provides `wl-copy` for keeping the latest dictation on the clipboard.
 - **GTK4 + layer-shell** for the overlay — Arch: `gtk4 gtk4-layer-shell`.
 - *(optional)* **Ollama** for cleanup: `ollama pull llama3.2:3b && ollama serve`, then
-  set `enhance = true` in the config.
+  set `enhance = true` in the config. FluidSiren uses the raw transcript if
+  cleanup takes more than two seconds.
 
 ## Build options
 
@@ -81,7 +102,7 @@ installed side-by-side.
 ```bash
 ./target/release/fluidsiren --file clip.wav    # transcribe a WAV
 ./target/release/fluidsiren --seconds 5        # record 5s from the mic
-# add --inject to actually type; or set FLUIDSIREN_NO_INJECT=1 to force-disable typing
+# add --inject to type and copy, or combine it with FLUIDSIREN_NO_INJECT=1 to copy only
 ```
 
 ## Configuration
@@ -96,8 +117,8 @@ installed side-by-side.
 | `enhance` | `false` | Ollama cleanup pass |
 | `ollama_model` / `ollama_url` | `llama3.2:3b` / `http://localhost:11434` | |
 | `hotkey_backend` | `auto` | `auto` \| `portal` \| `evdev` |
-| `hotkey_mode` | `toggle` | `toggle` \| `push_to_talk` (evdev only) |
-| `hotkey_key` | `F12` | the hotkey (e.g. `F12`, `Ctrl+Shift+D`, `Meta+Space`); rebind from Settings |
+| `hotkey_mode` | `toggle` | `toggle` \| `push_to_talk` (requires key release events) |
+| `hotkey_key` | `F12` | the KDE or evdev key (e.g. `F12`, `Ctrl+Shift+D`); Hyprland portal bindings use the compositor config |
 
 The settings window runs as a separate process and edits this file; the running
 app picks up changes (enhancement, hotkey) live.

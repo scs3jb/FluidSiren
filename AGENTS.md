@@ -60,13 +60,14 @@ this is the primary dev/test target.
    - The **settings window runs as a separate process** (`fluidsiren --settings`)
      — its window is shown *before its own* loop, so it maps. Don't try to show
      it in-process.
-   - The **main app shows no Slint window** (tray-only). `slint::run_event_loop()`
-     stays alive with zero windows until `quit_event_loop()`.
+   - The **main app is tray-only** and waits for the tray's Quit action.
+     The settings process owns the Slint event loop.
 
 2. **The recording overlay is a separate GTK4 + `wlr-layer-shell` binary**
    (`overlay/`). layer-shell is the only way to get an always-on-top, anchored,
-   click-through Wayland overlay; Slint can't. The main app spawns it on
-   `Recording` and kills it on `Idle` (see `src/overlay.rs`).
+   click-through Wayland overlay; Slint can't. The main app starts it hidden,
+   shows it while recording or processing, and hides it on `Idle`
+   (see `src/overlay.rs`). The waveform uses levels from the recorder's stream.
    - **`Layer::Overlay` is the top layer-shell layer, but it is not truly
      "always on top."** Other overlay-layer windows (notably always-on-top IDEs
      like cmux) share that same KWin layer, and KWin restacks *within* a layer on
@@ -101,8 +102,8 @@ this is the primary dev/test target.
    tries evdev first (direct key) then portal.
 
 7. **Typing into apps**: Wayland blocks synthetic input; `ydotool` (uinput) works
-   under KWin (`wtype` does not). `FLUIDSIREN_NO_INJECT=1` disables it (set
-   automatically by `--file`/`--seconds`).
+   under KWin (`wtype` does not). `FLUIDSIREN_NO_INJECT=1` disables typing.
+   With `--file`/`--seconds`, both typing and copying require `--inject`.
 
 ## Verifying UI changes headlessly
 

@@ -38,7 +38,7 @@ if (( ${#libs[@]} )); then
     echo "==> Installed Parakeet libs to $libdir"
 fi
 
-# Desktop entry — its basename (dev.altic.FluidSiren) is the app id the KDE
+# Desktop entry — its basename (dev.altic.FluidSiren) is the app id the
 # GlobalShortcuts portal attributes the hotkey to, so it must be installed.
 sed "s|^Exec=.*|Exec=$bindir/fluidsiren|" packaging/dev.altic.FluidSiren.desktop \
     > "$appsdir/dev.altic.FluidSiren.desktop"
@@ -100,10 +100,18 @@ else
     fi
 fi
 
-# ydotool daemon is needed for typing into apps.
-if ! pgrep -x ydotoold >/dev/null 2>&1; then
+desktop="${XDG_CURRENT_DESKTOP:-}"
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || ":${desktop,,}:" == *:hyprland:* ]]; then
+    if ! command -v wtype >/dev/null; then
+        echo "!!  Install wtype for native typing on Hyprland."
+    fi
+    echo '    Bind dev.altic.FluidSiren:toggle_dictation in Hyprland (see README).'
+elif ! pgrep -x ydotoold >/dev/null 2>&1; then
     echo "!!  ydotoold is not running — typing won't work until it is."
     echo "    Try: systemctl --user enable --now ydotool   (unit name varies by distro)"
+fi
+if ! command -v wl-copy >/dev/null; then
+    echo "!!  Install wl-clipboard to copy each dictation to the clipboard."
 fi
 
 case ":$PATH:" in
@@ -115,7 +123,7 @@ cat <<EOF
 
 Done. Run:  fluidsiren
   • first run downloads the Whisper model (~142 MB)
-  • the hotkey self-binds (default F12); rebind it from Settings
+  • KDE binds the hotkey from Settings (default F12)
   • optional: Ollama cleans up transcripts when enabled in Settings
     (set up above if it succeeded; otherwise run scripts/setup-ollama.sh --user)
   • optional: 'input' group for a direct evdev hotkey

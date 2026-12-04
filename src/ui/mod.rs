@@ -1,20 +1,11 @@
-//! Slint UI layer for FluidSiren.
+//! Tray, settings, and recording overlay for FluidSiren.
 //!
-//! Three pieces, all driven by the same `DictationEngine`:
-//!   * a KDE StatusNotifierItem **tray** (via `ksni`, blocking API) whose icon /
-//!     tooltip reflect state and whose menu starts/stops dictation, opens
-//!     settings and quits;
-//!   * a **settings window** that edits the shared `Config` and persists it;
-//!   * a frameless, on-top **overlay** that shows live state + transcript.
-//!
-//! Threading model: Slint owns the **main thread** event loop. The engine emits
-//! events on its own thread; we forward them to the UI thread with
-//! `slint::invoke_from_event_loop` (overlay) and to the tray's background thread
-//! with the `ksni` handle (`handle.update`). The tray's own menu callbacks run on
-//! the tray thread and reach the UI with `Weak::upgrade_in_event_loop`.
+//! The tray and overlay run on background threads. Only the settings process
+//! needs Slint and its Wayland window loop.
 
 use crate::config::Config;
 use crate::engine::{DictationEngine, EngineEvent, EventCallback};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
 use ksni::blocking::TrayMethods; // brings `.spawn()` into scope
@@ -50,11 +41,11 @@ impl TrayState {
     }
 }
 
-/// The StatusNotifierItem. Lives on the `ksni` background thread; its menu
-/// `activate` closures receive `&mut Self` and bridge back to the Slint loop.
+/// The StatusNotifierItem runs on the `ksni` background thread.
 struct FluidTray {
     state: TrayState,
     engine: DictationEngine,
+    quit: Sender<()>,
 }
 
 
@@ -85,6 +76,7 @@ impl ksni::Tray for FluidTray {
         let recording = self.state != TrayState::Idle;
         vec![
             StandardItem {
+                enabled: self.state != TrayState::Processing,
                 label: if recording {
                     "Stop dictation".into()
                 } else {
@@ -130,8 +122,7 @@ impl ksni::Tray for FluidTray {
                 label: "Quit".into(),
                 icon_name: "application-exit".into(),
                 activate: Box::new(|this: &mut Self| {
-                    this.engine.shutdown();
-                    let _ = slint::quit_event_loop();
+                    let _ = this.quit.send(());
                 }),
                 ..Default::default()
             }
@@ -140,23 +131,8 @@ impl ksni::Tray for FluidTray {
     }
 }
 
-/// Build the whole UI, wire it to a freshly-built engine, and run the Slint
-/// event loop until the user quits. Blocks the calling (main) thread.
-///
-/// `build_engine` is handed the event callback and must return the engine; this
-/// lets `main` own model loading while the UI owns the callback wiring (the
-/// overlay handle must exist *before* the engine, so the callback can capture
-/// it).
-pub fn run(
-    cfg: Arc<Mutex<Config>>,
-    build_engine: impl FnOnce(EventCallback) -> DictationEngine,
-) -> anyhow::Result<()> {
-    // Settings runs as a separate `--settings` process (see `run_settings`)
-    // because winit's Wayland backend can't map a window shown after the event
-    // loop starts. `cfg` is unused here now; the engine reads config from disk per
-    // transcription so it sees the settings process's edits.
-    let _ = &cfg;
-
+/// Wire the tray and overlay to the engine and wait for the user to quit.
+pub fn run(build_engine: impl FnOnce(EventCallback) -> DictationEngine) -> anyhow::Result<()> {
     // 2. A slot for the tray handle. Breaks the cycle: the engine callback needs
     //    the handle to refresh the tray, but the tray needs the engine.
     let tray_slot: Arc<Mutex<Option<ksni::blocking::Handle<FluidTray>>>> =
@@ -168,27 +144,33 @@ pub fn run(
     let overlay = std::sync::Arc::new(crate::overlay::OverlayController::new());
     let callback: EventCallback = Box::new(move |ev: EngineEvent| {
         let tray_state = match &ev {
-            EngineEvent::Recording => TrayState::Recording,
+            EngineEvent::Recording(_) => TrayState::Recording,
             EngineEvent::Processing | EngineEvent::Transcript(_) => TrayState::Processing,
             EngineEvent::Idle | EngineEvent::Error(_) => TrayState::Idle,
         };
+        match &ev {
+            EngineEvent::Recording(level) => overlay.show_recording(level.clone()),
+            EngineEvent::Processing => overlay.set_transcribing(),
+            EngineEvent::Error(error) => {
+                tracing::error!("{error}");
+                overlay.hide();
+            }
+            EngineEvent::Idle => overlay.hide(),
+            EngineEvent::Transcript(_) => {}
+        }
         if let Some(h) = cb_slot.lock().unwrap().as_ref() {
             h.update(|t| t.state = tray_state);
-        }
-        match &ev {
-            EngineEvent::Recording => overlay.show_recording(),
-            EngineEvent::Processing => overlay.set_transcribing(),
-            EngineEvent::Idle | EngineEvent::Error(_) => overlay.hide(),
-            EngineEvent::Transcript(_) => {}
         }
     });
 
     let engine = build_engine(callback);
 
     // 4. Spawn the tray (its own background thread; non-fatal if SNI is absent).
+    let (quit, wait_for_quit) = mpsc::channel();
     let tray = FluidTray {
         state: TrayState::Idle,
         engine: engine.clone(),
+        quit: quit.clone(),
     };
     match tray.spawn() {
         Ok(h) => *tray_slot.lock().unwrap() = Some(h),
@@ -198,11 +180,9 @@ pub fn run(
         ),
     }
 
-    // 5. Run until the tray's Quit calls quit_event_loop(). No window is shown:
-    //    the app lives in the tray. (A visible live-preview overlay isn't possible
-    //    here yet — winit/Wayland can't map a window shown after the loop starts,
-    //    nor resize/hide a mapped one — future work: layer-shell or a subprocess.)
-    slint::run_event_loop()?;
+    // Retain a sender so the hotkey remains usable if there's no tray host.
+    let _ = wait_for_quit.recv();
+    drop(quit);
 
     engine.shutdown();
     Ok(())

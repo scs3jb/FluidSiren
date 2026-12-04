@@ -28,9 +28,8 @@ fn http() -> &'static reqwest::Client {
 /// How long to wait for a TCP connection to Ollama before giving up. Kept short
 /// so a missing/down server fails fast instead of stalling dictation.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
-/// Overall request budget. A real generation on a small model is well under
-/// this; a hung server is cut off so we can fall back to the raw transcript.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Keep dictation responsive even if the model is cold or the server is busy.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Shorter budget for the lightweight availability probe.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 /// Generous budget for a cold model load during warm-up — a multi-GB model can

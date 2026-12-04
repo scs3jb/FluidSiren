@@ -1,8 +1,8 @@
 //! FluidSiren for Linux.
 //!
 //! The capture→transcribe→enhance→inject pipeline lives in `engine`. In normal
-//! use the Slint UI (`ui`) owns the event loop, drives the engine from a tray +
-//! overlay, and the global hotkey (`hotkey`) triggers dictation from anywhere.
+//! use the tray and overlay show the engine state, and the global hotkey
+//! (`hotkey`) triggers dictation from anywhere.
 //! `--file` / `--seconds` are non-interactive test modes that bypass the UI.
 
 mod asr;
@@ -24,6 +24,13 @@ use config::Config;
 use engine::{DictationEngine, EngineEvent};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+fn is_hyprland() -> bool {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop.split(':').any(|name| name.eq_ignore_ascii_case("Hyprland"))
+        })
+}
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -59,39 +66,29 @@ fn main() -> Result<()> {
     let transcriber = rt.block_on(asr::load_transcriber(&snapshot))?;
     drop(rt); // the engine builds its own runtime; release this one.
 
-    // If transcript enhancement is enabled, bring up the local Ollama server now
-    // so the first dictation cleans up instead of silently falling back to the raw
-    // transcript. Best-effort: a failure here never blocks dictation.
+    // Start and warm Ollama in the background so neither service activation
+    // nor model loading delays the hotkey.
     if snapshot.enhance {
-        match ollama::start() {
-            Ok(()) => println!("Ollama enhancement enabled — local server ensured running."),
-            Err(e) => eprintln!("Ollama enhancement enabled, but the server could not be started: {e:#}"),
-        }
-        // Preload the model in the background so the first dictation is fast.
-        // Detached: a cold model load can take tens of seconds; never block startup.
         let warm_cfg = snapshot.clone();
         std::thread::spawn(move || {
+            match ollama::start() {
+                Ok(()) => println!("Ollama enhancement enabled — local server ensured running."),
+                Err(e) => eprintln!("Ollama enhancement enabled, but the server could not be started: {e:#}"),
+            }
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 match rt.block_on(enhance::warm_up(&warm_cfg)) {
                     Ok(()) => println!("Ollama model warmed up (kept alive for {}).", warm_cfg.ollama_keep_alive),
-                    Err(e) => eprintln!("Ollama warm-up failed (first dictation may be slow): {e:#}"),
+                    Err(e) => eprintln!("Ollama warm-up failed: {e:#}"),
                 }
             }
         });
     }
 
-    if !inject::available() {
-        eprintln!(
-            "WARNING: ydotool not usable — transcripts will not be typed.\n\
-             Install ydotool + run ydotoold, and ensure /dev/uinput access."
-        );
-    }
-
     // Non-interactive test/automation modes — never touch the UI or hotkey.
     if test_mode {
-        if !args.iter().any(|a| a == "--inject") {
-            std::env::set_var("FLUIDSIREN_NO_INJECT", "1");
-            eprintln!("(test mode: injection disabled; pass --inject to type into the focused window)");
+        let deliver_transcript = args.iter().any(|a| a == "--inject");
+        if !deliver_transcript {
+            eprintln!("(test mode: pass --inject to type and copy the transcript)");
         }
         let engine = DictationEngine::spawn(
             cfg.clone(),
@@ -101,6 +98,7 @@ fn main() -> Result<()> {
                     eprintln!("Engine error: {e}");
                 }
             }),
+            deliver_transcript,
         );
         match args.first().map(String::as_str) {
             Some("--file") => {
@@ -121,15 +119,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // UI mode: the Slint UI owns the event loop and builds the engine through
-    // this closure (so the overlay handle exists before the engine and can be
-    // captured by the event callback). The global hotkey starts here and is
-    // re-bound live when the settings window changes it.
+    // The tray and overlay update through the engine's callback. Start the
+    // global hotkey here so it can drive that same engine.
     let cfg_for_engine = cfg.clone();
     let cfg_for_hotkey = cfg.clone();
 
-    ui::run(cfg.clone(), move |callback| {
-        let engine = DictationEngine::spawn(cfg_for_engine, transcriber, callback);
+    ui::run(move |callback| {
+        let engine = DictationEngine::spawn(cfg_for_engine, transcriber, callback, true);
         spawn_hotkey_watcher(engine.clone(), cfg_for_hotkey);
         engine
     })
@@ -141,7 +137,7 @@ fn spawn_hotkey(engine: &DictationEngine, cfg: &Config) -> Option<hotkey::Hotkey
     let backend = cfg.hotkey_backend.parse::<hotkey::HotkeyBackend>().unwrap_or_default();
     match hotkey::spawn_with(engine.clone(), mode, backend, &cfg.hotkey_key) {
         Ok(handle) => {
-            println!("Global hotkey active ({mode:?} / {backend:?}), key {}.", cfg.hotkey_key);
+            println!("Starting global hotkey listener ({mode:?} / {backend:?}).");
             Some(handle)
         }
         Err(e) => {

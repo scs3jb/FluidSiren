@@ -5,7 +5,8 @@
 use crate::config::Config;
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use std::sync::Mutex;
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
 const HF_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
@@ -79,8 +80,9 @@ pub(crate) async fn stream_to_file(resp: reqwest::Response, path: &Path) -> Resu
 
 /// A loaded whisper model.
 pub struct Whisper {
-    ctx: WhisperContext,
+    state: Mutex<WhisperState>,
     language: String,
+    threads: i32,
 }
 
 impl Whisper {
@@ -90,16 +92,20 @@ impl Whisper {
             WhisperContextParameters::default(),
         )
         .context("loading whisper model")?;
-        Ok(Self { ctx, language: language.to_string() })
+        let state = ctx.create_state().context("creating whisper state")?;
+        // The CPU backend can slow down sharply when it uses every logical core.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+        Ok(Self { state: Mutex::new(state), language: language.to_string(), threads: threads as i32 })
     }
 }
 
 impl Transcriber for Whisper {
     fn transcribe(&self, audio_16k_mono: &[f32]) -> Result<String> {
-        let mut state = self.ctx.create_state().context("creating whisper state")?;
+        let mut state = self.state.lock().unwrap();
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        params.set_n_threads(threads as i32);
+        params.set_n_threads(self.threads);
+        // Each dictation is independent even though the inference buffers are reused.
+        params.set_no_context(true);
         params.set_translate(false);
         if self.language != "auto" {
             params.set_language(Some(&self.language));

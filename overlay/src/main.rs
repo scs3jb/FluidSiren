@@ -2,24 +2,21 @@
 //!
 //! A small, frameless, always-on-top rounded pill anchored bottom-center via the
 //! Wayland `wlr-layer-shell` protocol (KWin supports it). It shows a live volume
-//! waveform that moves as you talk. Spawned by the main app only while recording,
-//! so it "disappears when not recording" by exiting.
+//! waveform driven by audio levels from the main app.
 //!
 //! stdin protocol (one word per line):
 //!   * `recording`    → red waveform
 //!   * `transcribing` → blue waveform
+//!   * `level <value>` → update the waveform from the recorder
+//!   * `idle`         → hide the window
 //!   * `quit` / EOF   → exit
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Sample, SampleFormat};
 use gtk4::prelude::*;
-use gtk4::{glib, Application, ApplicationWindow, CssProvider, DrawingArea};
+use gtk4::{gio, glib, Application, ApplicationWindow, CssProvider, DrawingArea};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::io::BufRead;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 const APP_ID: &str = "dev.altic.FluidSiren.Overlay";
@@ -34,7 +31,10 @@ enum Mode {
 }
 
 fn main() {
-    let app = Application::builder().application_id(APP_ID).build();
+    let app = Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     app.connect_activate(build_ui);
     app.run_with_args::<&str>(&[]);
 }
@@ -60,8 +60,7 @@ fn build_ui(app: &Application) {
     window.set_keyboard_mode(KeyboardMode::None);
 
     // Shared state.
-    let level = Arc::new(AtomicU32::new(0)); // live mic level (f32 bits)
-    start_audio_level(level.clone());
+    let level = Rc::new(Cell::new(0.0_f32));
     let bars = Rc::new(RefCell::new(vec![0f32; N_BARS]));
     let mode = Rc::new(Cell::new(Mode::Recording));
 
@@ -74,11 +73,13 @@ fn build_ui(app: &Application) {
         area.set_draw_func(move |_, cr, w, h| draw(cr, w, h, &bars.borrow(), mode.get()));
     }
     window.set_child(Some(&area));
-    window.present();
-
-    // Initial status from argv.
-    if std::env::args().nth(1).as_deref() == Some("transcribing") {
-        mode.set(Mode::Transcribing);
+    match std::env::args().nth(1).as_deref() {
+        Some("--hidden") => WidgetExt::realize(&window),
+        Some("transcribing") => {
+            mode.set(Mode::Transcribing);
+            window.present();
+        }
+        _ => window.present(),
     }
 
     // ~30 fps animation: ease each bar toward a center-weighted target from the level.
@@ -86,10 +87,16 @@ fn build_ui(app: &Application) {
         let bars = bars.clone();
         let level = level.clone();
         let area = area.downgrade();
+        let window = window.downgrade();
         let frame = Cell::new(0u64);
         glib::timeout_add_local(Duration::from_millis(33), move || {
-            let lvl = f32::from_bits(level.load(Ordering::Relaxed));
-            let scaled = (lvl * 9.0).min(1.0);
+            let Some(window) = window.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !window.is_visible() {
+                return glib::ControlFlow::Continue;
+            }
+            let scaled = (level.get() * 9.0).min(1.0);
             update_bars(&mut bars.borrow_mut(), scaled, frame.get());
             frame.set(frame.get().wrapping_add(1));
             if let Some(a) = area.upgrade() {
@@ -118,13 +125,28 @@ fn build_ui(app: &Application) {
     glib::spawn_future_local(async move {
         while let Ok(msg) = rx.recv().await {
             match msg.trim() {
-                "quit" | "idle" => {
+                "quit" => {
                     app2.quit();
                     break;
                 }
-                "transcribing" => mode.set(Mode::Transcribing),
-                "recording" => mode.set(Mode::Recording),
-                _ => {}
+                "idle" => {
+                    window.set_visible(false);
+                    bars.borrow_mut().fill(0.0);
+                    level.set(0.0);
+                }
+                "transcribing" => {
+                    mode.set(Mode::Transcribing);
+                    level.set(0.0);
+                }
+                "recording" => {
+                    mode.set(Mode::Recording);
+                    window.present();
+                }
+                message => {
+                    if let Some(amplitude) = message.strip_prefix("level ").and_then(|s| s.parse().ok()) {
+                        level.set(amplitude);
+                    }
+                }
             }
         }
     });
@@ -190,61 +212,4 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f6
     cr.arc(x + r, y + h - r, r, 90.0 * deg, 180.0 * deg);
     cr.arc(x + r, y + r, r, 180.0 * deg, 270.0 * deg);
     cr.close_path();
-}
-
-/// Capture mic audio and publish a smoothed level (mean-abs amplitude) as f32 bits.
-fn start_audio_level(level: Arc<AtomicU32>) {
-    std::thread::spawn(move || {
-        let host = cpal::default_host();
-        let Some(device) = host.default_input_device() else {
-            return;
-        };
-        let Ok(supported) = device.default_input_config() else {
-            return;
-        };
-        let config: cpal::StreamConfig = supported.config();
-        let err = |e| eprintln!("overlay audio error: {e}");
-        let smooth = Arc::new(AtomicU32::new(0));
-        let stream = match supported.sample_format() {
-            SampleFormat::F32 => build_stream::<f32>(&device, &config, level, smooth, err),
-            SampleFormat::I16 => build_stream::<i16>(&device, &config, level, smooth, err),
-            SampleFormat::U16 => build_stream::<u16>(&device, &config, level, smooth, err),
-            _ => return,
-        };
-        if let Ok(stream) = stream {
-            if stream.play().is_ok() {
-                std::thread::park(); // keep the stream alive for the process lifetime
-            }
-        }
-    });
-}
-
-fn build_stream<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    level: Arc<AtomicU32>,
-    smooth: Arc<AtomicU32>,
-    err: impl FnMut(cpal::StreamError) + Send + 'static,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
-where
-    T: Sample + cpal::SizedSample,
-    f32: cpal::FromSample<T>,
-{
-    device.build_input_stream(
-        config,
-        move |data: &[T], _: &cpal::InputCallbackInfo| {
-            if data.is_empty() {
-                return;
-            }
-            let sum: f32 = data.iter().map(|s| f32::from_sample(*s).abs()).sum();
-            let raw = sum / data.len() as f32;
-            // Exponential smoothing for a less jittery wave.
-            let prev = f32::from_bits(smooth.load(Ordering::Relaxed));
-            let next = prev * 0.6 + raw * 0.4;
-            smooth.store(next.to_bits(), Ordering::Relaxed);
-            level.store(next.to_bits(), Ordering::Relaxed);
-        },
-        err,
-        None,
-    )
 }
