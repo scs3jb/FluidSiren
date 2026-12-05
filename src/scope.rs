@@ -39,7 +39,15 @@ pub fn reexec_in_own_scope_if_needed(forwarded_args: &[String]) {
 
     // `exec` replaces this process image; it only returns on failure.
     let err = std::process::Command::new("systemd-run")
-        .args(["--user", "--scope", "--quiet", "--collect", "--unit", &unit, "--"])
+        .args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--unit",
+            &unit,
+            "--",
+        ])
         .arg(&exe)
         .args(forwarded_args)
         .env("FLUIDSIREN_REEXEC", "1")

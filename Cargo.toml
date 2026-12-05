@@ -31,6 +31,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 toml = "0.8"
 directories = "5"
 hound = "3"
@@ -45,9 +46,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [build-dependencies]
 slint-build = "1.8"
-
-[dev-dependencies]
-tempfile = "3"
 
 [workspace]
 members = ["overlay"]

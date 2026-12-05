@@ -100,6 +100,10 @@ else
     fi
 fi
 
+if ! "$bindir/fluidsiren" --ensure-hyprland-hotkey; then
+    echo '!!  Files installed, but the Hyprland binding could not be set up.' >&2
+fi
+
 desktop="${XDG_CURRENT_DESKTOP:-}"
 if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || ":${desktop,,}:" == *:hyprland:* ]]; then
     if ! bash "$here/scripts/check-hyprland-hotkey.sh"; then

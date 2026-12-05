@@ -44,26 +44,18 @@ To **change it**: tray → **Settings…** → *Dictation hotkey* → click the 
 press the key or combo you want (e.g. `Ctrl+Shift+D`, `Meta+Space`), then **Save**.
 The change applies live.
 
-On **Hyprland**, install `xdg-desktop-portal-hyprland` and add the binding to
-your Hyprland config. Change the key there when needed.
+On **Hyprland**, install `xdg-desktop-portal-hyprland`. The installer sets up
+**F12** by default, and capturing a different key in Settings updates the binding.
+FluidSiren adds one include to the Hyprland config and keeps the binding in a
+separate `.fluidsiren-hotkey.lua` (or `.fluidsiren-hotkey.conf` for older Hyprland).
+It leaves existing manual FluidSiren bindings alone; change those in Hyprland's
+config instead. If F12 is already in use, choose a free key in Settings.
 
-```lua
--- hyprland.lua
-hl.bind("F12", hl.dsp.global("dev.altic.FluidSiren:toggle_dictation"),
-    { desc = "dev.altic.FluidSiren:toggle_dictation" })
-```
-
-```ini
-# hyprland.conf on older Hyprland versions
-bind = , F12, global, dev.altic.FluidSiren:toggle_dictation
-```
-
-Reload the Hyprland config, start FluidSiren, and press your configured key.
-The installer checks the active compositor without editing your config or sending
-input. To recheck from a Hyprland terminal, run `bash scripts/check-hyprland-hotkey.sh`
-(requires `jq`). Keep the Lua description when changing the key: Hyprland exposes
-that description, but not the Lua dispatch target, in its active bind list.
-`hyprctl globalshortcuts` shows portal registration, not whether a key is bound.
+To rerun setup without reinstalling, run `fluidsiren --ensure-hyprland-hotkey`.
+To inspect the active binding and portal registration separately, run
+`bash scripts/check-hyprland-hotkey.sh` (requires `jq`). Hyprland does not expose
+the target of Lua bindings, so the check uses the description on the generated
+binding. Press the key yourself to confirm dictation starts.
 
 The blue waveform means FluidSiren is processing the previous recording.
 Wait for it to disappear before starting another dictation.
@@ -131,7 +123,7 @@ options, not part of the automated suite.
 | `ollama_model` / `ollama_url` | `llama3.2:3b` / `http://localhost:11434` | |
 | `hotkey_backend` | `auto` | `auto` \| `portal` \| `evdev` |
 | `hotkey_mode` | `toggle` | `toggle` \| `push_to_talk` (requires key release events) |
-| `hotkey_key` | `F12` | the KDE or evdev key (e.g. `F12`, `Ctrl+Shift+D`); Hyprland portal bindings use the compositor config |
+| `hotkey_key` | `F12` | hotkey (e.g. `F12`, `Ctrl+Shift+D`); change it in Settings to update the FluidSiren-managed binding |
 
 The settings window runs as a separate process and edits this file; the running
 app picks up changes (enhancement, hotkey) live.

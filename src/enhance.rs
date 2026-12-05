@@ -135,10 +135,7 @@ async fn enhance_inner(cfg: &Config, text: &str) -> anyhow::Result<String> {
         anyhow::bail!("Ollama returned HTTP {status}");
     }
 
-    let parsed: GenerateResponse = resp
-        .json()
-        .await
-        .context("decoding Ollama response JSON")?;
+    let parsed: GenerateResponse = resp.json().await.context("decoding Ollama response JSON")?;
 
     let cleaned = clean_output(&parsed.response);
     if cleaned.is_empty() {
@@ -190,7 +187,10 @@ fn looks_like_cleanup(input: &str, output: &str) -> bool {
     // (b) Novelty: how much of the output is words the speaker never said? Near
     // zero for a clean-up; high when the model injected its own content.
     let in_set: std::collections::HashSet<&str> = in_words.iter().map(String::as_str).collect();
-    let new_words = out_words.iter().filter(|w| !in_set.contains(w.as_str())).count();
+    let new_words = out_words
+        .iter()
+        .filter(|w| !in_set.contains(w.as_str()))
+        .count();
     let novelty = new_words as f32 / out_words.len() as f32;
     novelty <= 0.3
 }
@@ -269,7 +269,10 @@ pub async fn warm_up(cfg: &Config) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("POST {url}"))?;
     if !resp.status().is_success() {
-        anyhow::bail!("Ollama returned HTTP {} (is the model pulled?)", resp.status());
+        anyhow::bail!(
+            "Ollama returned HTTP {} (is the model pulled?)",
+            resp.status()
+        );
     }
     Ok(())
 }

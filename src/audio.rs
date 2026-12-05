@@ -40,13 +40,39 @@ impl Recorder {
 
         // Downmix interleaved frames to mono and accumulate.
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => build_stream::<f32>(&device, &config, channels, buffer.clone(), level.clone(), err_fn)?,
-            SampleFormat::I16 => build_stream::<i16>(&device, &config, channels, buffer.clone(), level.clone(), err_fn)?,
-            SampleFormat::U16 => build_stream::<u16>(&device, &config, channels, buffer.clone(), level.clone(), err_fn)?,
+            SampleFormat::F32 => build_stream::<f32>(
+                &device,
+                &config,
+                channels,
+                buffer.clone(),
+                level.clone(),
+                err_fn,
+            )?,
+            SampleFormat::I16 => build_stream::<i16>(
+                &device,
+                &config,
+                channels,
+                buffer.clone(),
+                level.clone(),
+                err_fn,
+            )?,
+            SampleFormat::U16 => build_stream::<u16>(
+                &device,
+                &config,
+                channels,
+                buffer.clone(),
+                level.clone(),
+                err_fn,
+            )?,
             other => return Err(anyhow!("unsupported sample format: {other:?}")),
         };
         stream.play().context("starting audio stream")?;
-        Ok(Self { stream, buffer, level, src_rate })
+        Ok(Self {
+            stream,
+            buffer,
+            level,
+            src_rate,
+        })
     }
 
     pub fn level(&self) -> Arc<AtomicU32> {
@@ -128,7 +154,11 @@ pub fn load_wav(path: &std::path::Path) -> Result<Vec<f32>> {
             .map(|f| f.iter().sum::<f32>() / channels as f32)
             .collect()
     };
-    Ok(resample_linear(&mono, spec.sample_rate, WHISPER_SAMPLE_RATE))
+    Ok(resample_linear(
+        &mono,
+        spec.sample_rate,
+        WHISPER_SAMPLE_RATE,
+    ))
 }
 
 /// Simple linear resampler. Whisper is robust to this; good enough for dictation.

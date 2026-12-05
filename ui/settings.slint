@@ -12,6 +12,7 @@ export component Settings inherits Window {
     in-out property <string> ollama-url: "http://localhost:11434";
     in-out property <string> ollama-keep-alive: "30m";
     in-out property <string> hotkey-key: "KEY_F12";
+    in-out property <string> hotkey-status;
     // True while the capture box is focused and waiting for a keypress.
     in-out property <bool> capturing: false;
     // Live Ollama status, polled by Rust: whether the `ollama` binary is present
@@ -159,6 +160,12 @@ export component Settings inherits Window {
             text: "Dictation hotkey — click the box, then press a key or combo (e.g. Ctrl+Shift+D)";
             color: #a6adc8;
             font-size: 13px;
+        }
+        if root.hotkey-status != "": Text {
+            text: root.hotkey-status;
+            color: #cdd6f4;
+            font-size: 12px;
+            wrap: word-wrap;
         }
         fs := FocusScope {
             height: 42px;

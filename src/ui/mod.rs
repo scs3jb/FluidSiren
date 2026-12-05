@@ -48,7 +48,6 @@ struct FluidTray {
     quit: Sender<()>,
 }
 
-
 impl ksni::Tray for FluidTray {
     fn id(&self) -> String {
         "fluidsiren".into()
@@ -107,7 +106,9 @@ impl ksni::Tray for FluidTray {
                     // process shows its window before its own loop, so it maps.
                     match std::env::current_exe() {
                         Ok(exe) => {
-                            if let Err(e) = std::process::Command::new(exe).arg("--settings").spawn() {
+                            if let Err(e) =
+                                std::process::Command::new(exe).arg("--settings").spawn()
+                            {
                                 tracing::error!("[tray] could not launch settings: {e}");
                             }
                         }
@@ -233,21 +234,40 @@ pub fn run_settings(cfg: Arc<Mutex<Config>>) -> anyhow::Result<()> {
         });
     }
     // Captured (in-window keypress) → store the new key, persist it (the running
-    // app re-binds evdev live), and update the KDE portal binding so it also takes
-    // effect for portal users.
+    // app re-binds evdev live), and update the compositor's portal binding.
     {
         let weak = settings.as_weak();
         let cfg = cfg.clone();
         settings.on_captured(move |raw| {
             // Canonicalize ("ctrl+d" / control chars → "Ctrl+D").
-            let shortcut = crate::hotkey::Shortcut::parse(raw.as_str())
-                .map(|sc| sc.display())
-                .unwrap_or_else(|| raw.to_string());
-            if let Some(s) = weak.upgrade() {
-                s.set_hotkey_key(shortcut.clone().into());
-                persist_settings(&s, &cfg);
+            let Some(s) = weak.upgrade() else { return };
+            let Some(sc) = crate::hotkey::Shortcut::parse(raw.as_str()) else {
+                s.set_hotkey_status("Unsupported key combination.".into());
+                return;
+            };
+            let shortcut = sc.display();
+            if crate::is_hyprland() && crate::hyprland::uses_portal(&cfg.lock().unwrap()) {
+                match crate::hyprland::rebind(&sc) {
+                    Ok(crate::hyprland::Binding::Managed) => {
+                        s.set_hotkey_status("Updated the Hyprland binding.".into());
+                    }
+                    Ok(_) => {
+                        s.set_hotkey_status(
+                            "Kept your existing binding. Change it in Hyprland's config.".into(),
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        s.set_hotkey_status(format!("Could not bind hotkey: {e:#}").into());
+                        return;
+                    }
+                }
+            } else {
+                s.set_hotkey_status("".into());
+                crate::hotkey::set_portal_shortcut(&shortcut);
             }
-            crate::hotkey::set_portal_shortcut(&shortcut);
+            s.set_hotkey_key(shortcut.into());
+            persist_settings(&s, &cfg);
         });
     }
     // Enhancement checkbox: starting Ollama "automatically when checked" means the
@@ -297,9 +317,14 @@ pub fn run_settings(cfg: Arc<Mutex<Config>>) -> anyhow::Result<()> {
             c.ollama_url = s.get_ollama_url().to_string();
             c.ollama_keep_alive = s.get_ollama_keep_alive().to_string();
             std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
                     match rt.block_on(crate::enhance::warm_up(&c)) {
-                        Ok(()) => println!("Ollama warmed up (kept alive for {}).", c.ollama_keep_alive),
+                        Ok(()) => {
+                            println!("Ollama warmed up (kept alive for {}).", c.ollama_keep_alive)
+                        }
                         Err(e) => eprintln!("FluidSiren: Ollama warm-up failed: {e:#}"),
                     }
                 }

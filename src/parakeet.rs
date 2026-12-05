@@ -21,7 +21,9 @@ impl Parakeet {
     pub async fn load(_cfg: &Config) -> Result<Self> {
         let dir = ensure_model().await?;
         let p = |f: &str| dir.join(f).to_string_lossy().into_owned();
-        let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get() as i32)
+            .unwrap_or(4);
         let config = TransducerConfig {
             encoder: p("encoder.int8.onnx"),
             decoder: p("decoder.int8.onnx"),
@@ -35,8 +37,11 @@ impl Parakeet {
             ..Default::default()
         };
         println!("Loading Parakeet model...");
-        let rec = TransducerRecognizer::new(config).map_err(|e| anyhow!("loading Parakeet: {e}"))?;
-        Ok(Self { rec: Mutex::new(rec) })
+        let rec =
+            TransducerRecognizer::new(config).map_err(|e| anyhow!("loading Parakeet: {e}"))?;
+        Ok(Self {
+            rec: Mutex::new(rec),
+        })
     }
 }
 
@@ -57,12 +62,16 @@ async fn ensure_model() -> Result<PathBuf> {
 
     let archive = models.join(format!("{MODEL_NAME}.tar.bz2"));
     eprintln!("Downloading Parakeet model (~460 MB, one-time)...");
-    let resp = reqwest::get(MODEL_URL).await.with_context(|| format!("GET {MODEL_URL}"))?;
+    let resp = reqwest::get(MODEL_URL)
+        .await
+        .with_context(|| format!("GET {MODEL_URL}"))?;
     if !resp.status().is_success() {
         return Err(anyhow!("Parakeet download failed: {}", resp.status()));
     }
     // Stream to disk to avoid holding the whole ~460 MB archive in RAM.
-    crate::asr::stream_to_file(resp, &archive).await.context("downloading Parakeet archive")?;
+    crate::asr::stream_to_file(resp, &archive)
+        .await
+        .context("downloading Parakeet archive")?;
 
     eprintln!("Extracting Parakeet model...");
     let status = std::process::Command::new("tar")

@@ -28,8 +28,13 @@ pub type EventCallback = Box<dyn Fn(EngineEvent) + Send + 'static>;
 
 enum Command {
     Start,
-    Stop { reply: Option<Sender<String>> },
-    Process { audio: Vec<f32>, reply: Sender<String> },
+    Stop {
+        reply: Option<Sender<String>>,
+    },
+    Process {
+        audio: Vec<f32>,
+        reply: Sender<String>,
+    },
     Shutdown,
 }
 
@@ -67,7 +72,16 @@ impl DictationEngine {
         let worker_phase = phase.clone();
         std::thread::Builder::new()
             .name("dictation-engine".into())
-            .spawn(move || run(cfg, transcriber, deliver_transcript, cmd_rx, on_event, worker_phase))
+            .spawn(move || {
+                run(
+                    cfg,
+                    transcriber,
+                    deliver_transcript,
+                    cmd_rx,
+                    on_event,
+                    worker_phase,
+                )
+            })
             .expect("spawn engine thread");
         Self { cmd_tx, phase }
     }
@@ -118,8 +132,12 @@ impl DictationEngine {
         let mut phase = self.phase.lock().unwrap();
         let (next, command) = match (&*phase, control) {
             (Phase::Idle, Control::Start | Control::Toggle) => (Phase::Recording, Command::Start),
-            (Phase::Recording, Control::Toggle) => (Phase::Processing, Command::Stop { reply: None }),
-            (Phase::Recording, Control::Stop(reply)) => (Phase::Processing, Command::Stop { reply }),
+            (Phase::Recording, Control::Toggle) => {
+                (Phase::Processing, Command::Stop { reply: None })
+            }
+            (Phase::Recording, Control::Stop(reply)) => {
+                (Phase::Processing, Command::Stop { reply })
+            }
             (Phase::Processing, _) => {
                 tracing::debug!("recording control ignored while processing a dictation");
                 return;
@@ -169,7 +187,14 @@ fn run(
             },
             Command::Stop { reply } => {
                 let text = current.take().map_or_else(String::new, |recorder| {
-                    process(&*transcriber, &rt, &cfg, deliver_transcript, &on_event, recorder.stop())
+                    process(
+                        &*transcriber,
+                        &rt,
+                        &cfg,
+                        deliver_transcript,
+                        &on_event,
+                        recorder.stop(),
+                    )
                 });
                 *phase.lock().unwrap() = Phase::Idle;
                 on_event(EngineEvent::Idle);
@@ -178,7 +203,14 @@ fn run(
                 }
             }
             Command::Process { audio, reply } => {
-                let text = process(&*transcriber, &rt, &cfg, deliver_transcript, &on_event, audio);
+                let text = process(
+                    &*transcriber,
+                    &rt,
+                    &cfg,
+                    deliver_transcript,
+                    &on_event,
+                    audio,
+                );
                 *phase.lock().unwrap() = Phase::Idle;
                 on_event(EngineEvent::Idle);
                 let _ = reply.send(text);
@@ -212,19 +244,28 @@ fn process(
             return String::new();
         }
     };
-    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "transcription finished");
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        "transcription finished"
+    );
 
     // Reload from disk so edits made by the `--settings` process take effect
     // (enhancement toggle, Ollama settings). Falls back to the in-memory copy.
     let snapshot = Config::load().unwrap_or_else(|_| cfg.lock().unwrap().clone());
     let started = Instant::now();
     let text = rt.block_on(enhance::maybe_enhance(&snapshot, raw));
-    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "cleanup finished");
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        "cleanup finished"
+    );
 
     if deliver_transcript && !text.is_empty() {
         let started = Instant::now();
         inject::deliver_text(&text, |error| on_event(EngineEvent::Error(error)));
-        tracing::info!(elapsed_ms = started.elapsed().as_millis(), "transcript delivery finished");
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "transcript delivery finished"
+        );
     }
     on_event(EngineEvent::Transcript(text.clone()));
     text

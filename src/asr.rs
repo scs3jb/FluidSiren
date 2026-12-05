@@ -6,7 +6,9 @@ use crate::config::Config;
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
 use std::sync::Mutex;
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 const HF_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
@@ -27,7 +29,9 @@ pub async fn load_transcriber(cfg: &Config) -> Result<Box<dyn Transcriber>> {
             }
             #[cfg(not(feature = "parakeet"))]
             {
-                Err(anyhow!("Parakeet support not built in (rebuild with --features parakeet)"))
+                Err(anyhow!(
+                    "Parakeet support not built in (rebuild with --features parakeet)"
+                ))
             }
         }
         other => {
@@ -48,15 +52,26 @@ async fn ensure_whisper_model(cfg: &Config) -> Result<std::path::PathBuf> {
         return Ok(path);
     }
     let url = format!("{HF_BASE}/ggml-{}.bin", cfg.whisper_model);
-    eprintln!("Downloading whisper model '{}' (one-time)...", cfg.whisper_model);
+    eprintln!(
+        "Downloading whisper model '{}' (one-time)...",
+        cfg.whisper_model
+    );
 
-    let resp = reqwest::get(&url).await.with_context(|| format!("GET {url}"))?;
+    let resp = reqwest::get(&url)
+        .await
+        .with_context(|| format!("GET {url}"))?;
     if !resp.status().is_success() {
-        return Err(anyhow!("model download failed ({}): {}", resp.status(), url));
+        return Err(anyhow!(
+            "model download failed ({}): {}",
+            resp.status(),
+            url
+        ));
     }
     // Stream to disk so the whole (hundreds of MB) model never sits in RAM.
     let tmp = path.with_extension("part");
-    stream_to_file(resp, &tmp).await.with_context(|| format!("downloading {url}"))?;
+    stream_to_file(resp, &tmp)
+        .await
+        .with_context(|| format!("downloading {url}"))?;
     tokio::fs::rename(&tmp, &path).await?;
     eprintln!("Saved model to {}", path.display());
     Ok(path)
@@ -68,11 +83,15 @@ pub(crate) async fn stream_to_file(resp: reqwest::Response, path: &Path) -> Resu
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    let mut file = tokio::fs::File::create(path).await.context("creating download file")?;
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .context("creating download file")?;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("reading download chunk")?;
-        file.write_all(&chunk).await.context("writing download chunk")?;
+        file.write_all(&chunk)
+            .await
+            .context("writing download chunk")?;
     }
     file.flush().await.context("flushing download")?;
     Ok(())
@@ -95,7 +114,11 @@ impl Whisper {
         let state = ctx.create_state().context("creating whisper state")?;
         // The CPU backend can slow down sharply when it uses every logical core.
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
-        Ok(Self { state: Mutex::new(state), language: language.to_string(), threads: threads as i32 })
+        Ok(Self {
+            state: Mutex::new(state),
+            language: language.to_string(),
+            threads: threads as i32,
+        })
     }
 }
 
@@ -115,7 +138,9 @@ impl Transcriber for Whisper {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
 
-        state.full(params, audio_16k_mono).context("whisper inference")?;
+        state
+            .full(params, audio_16k_mono)
+            .context("whisper inference")?;
 
         let n = state.full_n_segments().context("segment count")?;
         let mut text = String::new();

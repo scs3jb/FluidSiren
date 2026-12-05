@@ -60,7 +60,9 @@ fn unit_exists(scope: &[&str]) -> bool {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ollama.service"))
+        .map(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ollama.service")
+        })
         .unwrap_or(false)
 }
 
@@ -111,7 +113,8 @@ fn systemctl(scope: &[&str], action: &str) -> anyhow::Result<()> {
         "systemctl {scope_label} {action} ollama failed{}{}",
         if msg.is_empty() { "" } else { ": " },
         if msg.is_empty() {
-            "(the system ollama.service may need privileges — try: sudo systemctl stop ollama)".to_string()
+            "(the system ollama.service may need privileges — try: sudo systemctl stop ollama)"
+                .to_string()
         } else {
             msg.to_string()
         }

@@ -11,6 +11,7 @@ mod config;
 mod engine;
 mod enhance;
 mod hotkey;
+mod hyprland;
 mod inject;
 mod ollama;
 mod overlay;
@@ -28,7 +29,9 @@ use std::sync::{Arc, Mutex};
 fn is_hyprland() -> bool {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
         || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
-            desktop.split(':').any(|name| name.eq_ignore_ascii_case("Hyprland"))
+            desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("Hyprland"))
         })
 }
 
@@ -48,14 +51,33 @@ fn main() -> Result<()> {
     // may re-exec the process; do it before any heavy work like model loading.
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    if args.first().map(String::as_str) == Some("--ensure-hyprland-hotkey") {
+        match hyprland::ensure_configured()? {
+            hyprland::Binding::Managed => {
+                println!("==> FluidSiren Hyprland binding is configured.")
+            }
+            hyprland::Binding::Manual => {
+                println!("==> Keeping the existing manual FluidSiren Hyprland binding.")
+            }
+            hyprland::Binding::Skipped => (),
+        }
+        return Ok(());
+    }
+
     // Settings UI runs as its own process (own event loop) — no model/hotkey/scope.
     let cfg = Arc::new(Mutex::new(Config::load()?));
     if args.first().map(String::as_str) == Some("--settings") {
         return ui::run_settings(cfg);
     }
 
-    println!("FluidSiren (Linux) — config: {}", Config::config_path()?.display());
-    let test_mode = matches!(args.first().map(String::as_str), Some("--file") | Some("--seconds"));
+    println!(
+        "FluidSiren (Linux) — config: {}",
+        Config::config_path()?.display()
+    );
+    let test_mode = matches!(
+        args.first().map(String::as_str),
+        Some("--file") | Some("--seconds")
+    );
     if !test_mode {
         scope::reexec_in_own_scope_if_needed(&args);
     }
@@ -73,11 +95,19 @@ fn main() -> Result<()> {
         std::thread::spawn(move || {
             match ollama::start() {
                 Ok(()) => println!("Ollama enhancement enabled — local server ensured running."),
-                Err(e) => eprintln!("Ollama enhancement enabled, but the server could not be started: {e:#}"),
+                Err(e) => eprintln!(
+                    "Ollama enhancement enabled, but the server could not be started: {e:#}"
+                ),
             }
-            if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
                 match rt.block_on(enhance::warm_up(&warm_cfg)) {
-                    Ok(()) => println!("Ollama model warmed up (kept alive for {}).", warm_cfg.ollama_keep_alive),
+                    Ok(()) => println!(
+                        "Ollama model warmed up (kept alive for {}).",
+                        warm_cfg.ollama_keep_alive
+                    ),
                     Err(e) => eprintln!("Ollama warm-up failed: {e:#}"),
                 }
             }
@@ -133,8 +163,14 @@ fn main() -> Result<()> {
 
 /// Spawn the hotkey listener from the current config; `None` if it couldn't start.
 fn spawn_hotkey(engine: &DictationEngine, cfg: &Config) -> Option<hotkey::HotkeyHandle> {
-    let mode = cfg.hotkey_mode.parse::<hotkey::HotkeyMode>().unwrap_or_default();
-    let backend = cfg.hotkey_backend.parse::<hotkey::HotkeyBackend>().unwrap_or_default();
+    let mode = cfg
+        .hotkey_mode
+        .parse::<hotkey::HotkeyMode>()
+        .unwrap_or_default();
+    let backend = cfg
+        .hotkey_backend
+        .parse::<hotkey::HotkeyBackend>()
+        .unwrap_or_default();
     match hotkey::spawn_with(engine.clone(), mode, backend, &cfg.hotkey_key) {
         Ok(handle) => {
             println!("Starting global hotkey listener ({mode:?} / {backend:?}).");
@@ -169,7 +205,10 @@ fn spawn_hotkey_watcher(engine: DictationEngine, cfg: Arc<Mutex<Config>>) {
                     || latest.hotkey_mode != current.hotkey_mode
                     || latest.hotkey_backend != current.hotkey_backend;
                 if changed {
-                    println!("Hotkey config changed ({} → {}); re-binding.", current.hotkey_key, latest.hotkey_key);
+                    println!(
+                        "Hotkey config changed ({} → {}); re-binding.",
+                        current.hotkey_key, latest.hotkey_key
+                    );
                     _handle = None; // stop the old listener before starting the new one
                     _handle = spawn_hotkey(&engine, &latest);
                     current = latest;

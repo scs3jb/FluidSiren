@@ -63,10 +63,17 @@ impl Default for HotkeyMode {
 impl FromStr for HotkeyMode {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
-        match s.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        match s
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['-', ' '], "_")
+            .as_str()
+        {
             "toggle" => Ok(HotkeyMode::Toggle),
             "push_to_talk" | "ptt" | "hold" => Ok(HotkeyMode::PushToTalk),
-            other => Err(anyhow!("unknown hotkey mode '{other}' (use 'toggle' or 'push_to_talk')")),
+            other => Err(anyhow!(
+                "unknown hotkey mode '{other}' (use 'toggle' or 'push_to_talk')"
+            )),
         }
     }
 }
@@ -95,7 +102,9 @@ impl FromStr for HotkeyBackend {
             "auto" | "" => Ok(HotkeyBackend::Auto),
             "portal" | "xdg" | "globalshortcuts" => Ok(HotkeyBackend::Portal),
             "evdev" | "input" => Ok(HotkeyBackend::Evdev),
-            other => Err(anyhow!("unknown hotkey backend '{other}' (use 'auto', 'portal' or 'evdev')")),
+            other => Err(anyhow!(
+                "unknown hotkey backend '{other}' (use 'auto', 'portal' or 'evdev')"
+            )),
         }
     }
 }
@@ -212,9 +221,13 @@ fn run_controller(
         HotkeyBackend::Auto if crate::is_hyprland() => {
             if let Err(e_portal) = run_portal(&shared, &engine, mode, Some(trigger)) {
                 if shared.running.load(Ordering::SeqCst) {
-                    tracing::warn!("Hyprland GlobalShortcuts portal unavailable ({e_portal:#}); trying evdev");
+                    tracing::warn!(
+                        "Hyprland GlobalShortcuts portal unavailable ({e_portal:#}); trying evdev"
+                    );
                     if let Err(e_evdev) = run_evdev(&shared, &engine, mode, &evdev_key) {
-                        tracing::error!("no global hotkey available (portal: {e_portal:#}; evdev: {e_evdev})");
+                        tracing::error!(
+                            "no global hotkey available (portal: {e_portal:#}; evdev: {e_evdev})"
+                        );
                     }
                 }
             }
@@ -437,10 +450,7 @@ fn run_evdev(
     // a uaccess ACL from logind and advertises the whole key range, so on a machine
     // whose real keyboards are not readable it can be the *only* match.
     if !unreadable.is_empty() {
-        let names: Vec<String> = unreadable
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let names: Vec<String> = unreadable.iter().map(|p| p.display().to_string()).collect();
         return Err(anyhow!(
             "{} input device(s) that can emit {key_name} are not readable ({}); \
              grabbing only the rest would miss the keyboard you type on. Add yourself \
@@ -465,10 +475,17 @@ fn run_evdev(
             .spawn(move || evdev_reader(shared, engine, mode, key, device));
         match spawn_res {
             Ok(h) => {
-                tracing::info!("evdev hotkey: watching {} for {:?}", path_dbg.display(), key);
+                tracing::info!(
+                    "evdev hotkey: watching {} for {:?}",
+                    path_dbg.display(),
+                    key
+                );
                 handles.push(h);
             }
-            Err(e) => tracing::warn!("evdev: could not spawn reader for {}: {e}", path_dbg.display()),
+            Err(e) => tracing::warn!(
+                "evdev: could not spawn reader for {}: {e}",
+                path_dbg.display()
+            ),
         }
     }
 
@@ -536,7 +553,11 @@ impl Shortcut {
     /// Parse "Ctrl+Shift+D", "F12", "Meta+Space", or a bare evdev name "KEY_F12".
     /// A single control character (Ctrl+letter capture) is decoded back to the letter.
     pub fn parse(s: &str) -> Option<Shortcut> {
-        let parts: Vec<&str> = s.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let parts: Vec<&str> = s
+            .split('+')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
         let (mods, key) = parts.split_at(parts.len().checked_sub(1)?);
         let mut sc = Shortcut::default();
         for m in mods {
@@ -549,7 +570,10 @@ impl Shortcut {
             }
         }
         let raw = key.first()?;
-        let raw = raw.strip_prefix("KEY_").or_else(|| raw.strip_prefix("key_")).unwrap_or(raw);
+        let raw = raw
+            .strip_prefix("KEY_")
+            .or_else(|| raw.strip_prefix("key_"))
+            .unwrap_or(raw);
         sc.key = normalize_base_key(raw);
         if sc.key.is_empty() {
             return None;
@@ -621,9 +645,8 @@ pub fn set_portal_shortcut(shortcut: &str) {
         tracing::warn!("no Qt keycode for hotkey '{shortcut}'; portal binding not updated");
         return;
     };
-    let action = format!(
-        "['dev.altic.FluidSiren','{SHORTCUT_ID}','FluidSiren','{SHORTCUT_DESCRIPTION}']"
-    );
+    let action =
+        format!("['dev.altic.FluidSiren','{SHORTCUT_ID}','FluidSiren','{SHORTCUT_DESCRIPTION}']");
     let result = std::process::Command::new("gdbus")
         .args([
             "call",
@@ -730,7 +753,11 @@ fn evdev_reader(
         // Wait for input OR the timeout. This keeps the fd blocking (we only call
         // fetch_events once poll reports it readable) while never stranding the
         // thread past a shutdown request.
-        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let ret = unsafe { libc::poll(&mut pfd, 1, POLL_TIMEOUT_MS) };
         if ret < 0 {
             let err = std::io::Error::last_os_error();
@@ -746,7 +773,10 @@ fn evdev_reader(
         // A device unplugged mid-read surfaces as POLLHUP/POLLERR; stop cleanly
         // instead of spinning (poll would return those flags immediately forever).
         if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            tracing::warn!("evdev: device gone (poll revents {}), dropping reader", pfd.revents);
+            tracing::warn!(
+                "evdev: device gone (poll revents {}), dropping reader",
+                pfd.revents
+            );
             return;
         }
         if pfd.revents & libc::POLLIN == 0 {

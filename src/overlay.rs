@@ -62,7 +62,9 @@ impl Overlay {
 }
 
 fn spawn_overlay() -> Option<Overlay> {
-    Overlay::spawn().map_err(|error| tracing::warn!("overlay start failed: {error}")).ok()
+    Overlay::spawn()
+        .map_err(|error| tracing::warn!("overlay start failed: {error}"))
+        .ok()
 }
 
 fn run(rx: Receiver<Update>) {
@@ -89,16 +91,20 @@ fn run(rx: Receiver<Update>) {
             }
             Ok(Update::Transcribing) => {
                 level = None;
-                overlay.as_mut().map(|o| o.send(format_args!("transcribing")))
+                overlay
+                    .as_mut()
+                    .map(|o| o.send(format_args!("transcribing")))
             }
             Ok(Update::Idle) => {
                 level = None;
                 overlay.as_mut().map(|o| o.send(format_args!("idle")))
             }
-            Err(RecvTimeoutError::Timeout) => overlay.as_mut().zip(level.as_ref()).map(|(o, level)| {
-                let amplitude = f32::from_bits(level.load(Ordering::Relaxed));
-                o.send(format_args!("level {amplitude}"))
-            }),
+            Err(RecvTimeoutError::Timeout) => {
+                overlay.as_mut().zip(level.as_ref()).map(|(o, level)| {
+                    let amplitude = f32::from_bits(level.load(Ordering::Relaxed));
+                    o.send(format_args!("level {amplitude}"))
+                })
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if let Some(Err(error)) = result {
