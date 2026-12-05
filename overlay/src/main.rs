@@ -31,6 +31,13 @@ enum Mode {
 }
 
 fn main() {
+    // The pill is already drawn in Cairo. Use shared-memory Wayland buffers
+    // rather than sending that drawing through GTK's GPU renderer, which can
+    // produce black surfaces when the client and compositor use different GPUs.
+    // Set this before GTK initializes; leave an explicit override alone.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
     let app = Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -143,7 +150,9 @@ fn build_ui(app: &Application) {
                     window.present();
                 }
                 message => {
-                    if let Some(amplitude) = message.strip_prefix("level ").and_then(|s| s.parse().ok()) {
+                    if let Some(amplitude) =
+                        message.strip_prefix("level ").and_then(|s| s.parse().ok())
+                    {
                         level.set(amplitude);
                     }
                 }
@@ -212,4 +221,41 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f6
     cr.arc(x + r, y + h - r, r, 90.0 * deg, 180.0 * deg);
     cr.arc(x + r, y + r, r, 180.0 * deg, 270.0 * deg);
     cr.close_path();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk4::cairo::{Context, Format, ImageSurface};
+
+    #[test]
+    fn waveform_draws_colored_bars_and_transparent_corners() {
+        for (mode, expected) in [
+            (Mode::Recording, (243, 139, 168)),
+            (Mode::Transcribing, (137, 180, 250)),
+        ] {
+            let mut surface = ImageSurface::create(Format::ARgb32, WIDTH, HEIGHT).unwrap();
+            let mut bars = [0.0; N_BARS];
+            for frame in 0..24 {
+                update_bars(&mut bars, 1.0, frame);
+            }
+            assert!(bars[N_BARS / 2] > bars[0]);
+            {
+                let cr = Context::new(&surface).unwrap();
+                draw(&cr, WIDTH, HEIGHT, &bars, mode);
+            }
+            let stride = surface.stride() as usize;
+            let pixels = surface.data().unwrap();
+            let pixel = |x: usize, y: usize| {
+                let offset = x * 4 + y * stride;
+                u32::from_ne_bytes(pixels[offset..offset + 4].try_into().unwrap())
+            };
+            assert_eq!(pixel(0, 0) >> 24, 0, "the outer corner must be transparent");
+            let bar = pixel(94, HEIGHT as usize / 2);
+            assert_eq!(bar >> 24, 255, "the center bar must be opaque");
+            for (shift, channel) in [(16, expected.0), (8, expected.1), (0, expected.2)] {
+                assert!((((bar >> shift) & 255) as i32 - channel).abs() <= 1);
+            }
+        }
+    }
 }
