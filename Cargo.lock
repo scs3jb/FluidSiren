@@ -1708,6 +1708,7 @@ dependencies = [
  "sherpa-rs",
  "slint",
  "slint-build",
+ "tempfile",
  "tokio",
  "toml 0.8.23",
  "tracing",

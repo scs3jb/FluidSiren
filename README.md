@@ -11,7 +11,7 @@ cleanup pass and a live waveform overlay. Nothing leaves your machine.
 
 - **On-device ASR** — **Parakeet TDT** (fast, accurate English; NVIDIA NeMo via sherpa-onnx) or **Whisper** (`whisper.cpp`). Pick in Settings. CPU by default; CUDA / Vulkan opt-in.
 - **Global hotkey** — binds from Settings on KDE or from compositor config on Hyprland. A direct evdev key is also available.
-- **Types into the focused window** — via `wtype` on Hyprland or `ydotool` on KDE. Each completed transcript also replaces the clipboard text so you can paste it again.
+- **Inserts text into the focused window** — pastes on Hyprland or types via `ydotool` on KDE. The transcript stays on the clipboard so you can paste it again.
 - **Optional cleanup** — local LLM via Ollama fixes punctuation/casing/fillers; degrades gracefully if absent.
 - **Tray + overlay** — KDE StatusNotifierItem tray; a bottom-center GTK4 `layer-shell` pill with a live mic waveform while recording.
 
@@ -77,7 +77,7 @@ passively, so pick one no app uses.
 ## Requirements
 
 - **Wayland** with KDE Plasma or Hyprland, plus PipeWire audio.
-- **Hyprland** uses `wtype` for typing.
+- **Hyprland** uses `hyprctl` to paste the transcript as a single clipboard operation (`Ctrl+V`, or `Ctrl+Shift+V` for common terminals). If an app uses a different shortcut, paste manually from the clipboard.
 - **KDE** uses **ydotool** + a running `ydotoold`, with `/dev/uinput` access (the logind uaccess
   ACL usually grants this; check `getfacl /dev/uinput`).
 - **wl-clipboard** provides `wl-copy` for keeping the latest dictation on the clipboard.
@@ -97,13 +97,21 @@ cargo build --release --features vulkan  # AMD GPU
 Both `fluidsiren` and `fluidsiren-overlay` land in `target/release/` and must be
 installed side-by-side.
 
-## Test modes (no GUI, injection off by default)
+## Testing without touching the desktop
 
+`cargo test --release --bin fluidsiren` runs without opening windows or using
+live input. The delivery tests exercise the real delivery code with temporary
+stand-ins for the clipboard and compositor.
+
+For a transcription smoke test, use an audio file without `--inject`:
 ```bash
 ./target/release/fluidsiren --file clip.wav    # transcribe a WAV
-./target/release/fluidsiren --seconds 5        # record 5s from the mic
-# add --inject to type and copy, or combine it with FLUIDSIREN_NO_INJECT=1 to copy only
 ```
+
+`--seconds 5` records from the live microphone. `--inject` uses the live
+clipboard and focused window; `FLUIDSIREN_NO_INJECT=1` disables insertion but
+still changes the clipboard when used with `--inject`. These are manual test
+options, not part of the automated suite.
 
 ## Configuration
 

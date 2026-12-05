@@ -23,7 +23,7 @@ src/
   asr.rs         Transcriber trait + Whisper provider (whisper-rs) + load_transcriber factory
   parakeet.rs    Parakeet TDT (NeMo) provider via sherpa-onnx (feature "parakeet", English)
   enhance.rs     Ollama cleanup pass (graceful fallback if absent)
-  inject.rs      ydotool text injection (+ FLUIDSIREN_NO_INJECT kill-switch)
+  inject.rs      clipboard delivery, Hyprland paste / KDE typing, and isolated tests
   hotkey.rs      global hotkey: portal (ashpd) self-bind + evdev fallback; live re-bind
   scope.rs       systemd-scope self-heal for portal app identity
   config.rs      XDG config/data paths (~/.config/fluidsiren, ~/.local/share/fluidsiren)
@@ -41,7 +41,7 @@ Workspace: root crate `fluidsiren` + member `overlay` (`fluidsiren-overlay`).
 ```bash
 cargo build --release                 # both binaries
 cargo build --release --features cuda # Nvidia; or --features vulkan (AMD)
-cargo test --bin fluidsiren           # unit tests (enhance, …)
+cargo test --release --bin fluidsiren # automated tests (no desktop access)
 
 # Headless test modes (no GUI; injection OFF unless --inject):
 ./target/release/fluidsiren --file clip.wav
@@ -101,13 +101,24 @@ this is the primary dev/test target.
    most users won't have it, so the **portal is the default working path**. `auto`
    tries evdev first (direct key) then portal.
 
-7. **Typing into apps**: Wayland blocks synthetic input; `ydotool` (uinput) works
-   under KWin (`wtype` does not). `FLUIDSIREN_NO_INJECT=1` disables typing.
-   With `--file`/`--seconds`, both typing and copying require `--inject`.
+7. **Inserting text into apps**: KWin uses `ydotool` (uinput). Hyprland copies
+   with `wl-copy` and sends one paste shortcut via `hyprctl`; don't restore
+   per-character `wtype` bursts, which can drop characters in Chromium.
+   `FLUIDSIREN_NO_INJECT=1` disables automatic insertion but not copying.
+   With `--file`/`--seconds`, both insertion and copying require `--inject`.
 
-## Verifying UI changes headlessly
+## Testing without touching the desktop
 
-You usually have a live Wayland session. Useful tricks:
+- Automated tests must not open windows, change focus, use the microphone,
+  replace the clipboard, or send input in the user's session. The delivery
+  regression test uses a child process with a clean environment and temporary
+  clipboard/compositor stand-ins. Use `--file` without `--inject` for audio smoke tests.
+- For compositor end-to-end tests, use an isolated **offscreen** compositor (and
+  its own runtime directory, D-Bus, config, and clipboard), or a separate VM.
+  A nested compositor with a visible window is not offscreen. If isolation is
+  unavailable, report what remains unverified instead of testing on the live desktop.
+- The following recipes are for a disposable session or an explicitly approved
+  manual test, not for the user's active session by default:
 
 - **Is a window mapped?** Load a KWin script via D-Bus and read its `print()` from
   the journal:
@@ -133,6 +144,6 @@ You usually have a live Wayland session. Useful tricks:
 - Adding an ASR model = a new provider behind the engine's transcribe step; keep
   Whisper as the always-available default.
 - After a change: `cargo build --release` clean (no warnings), run the relevant
-  `--file`/`--seconds`/`cargo test`, and for window/hotkey work verify via the KWin
-  / kglobalshortcutsrc methods above. Flag anything that genuinely needs a human
-  (real keypress, visual overlay) rather than claiming it verified.
+  automated tests, and verify window/hotkey changes in an isolated session where
+  possible. Flag anything that needs a human (real keypress, visual overlay)
+  rather than claiming it verified.

@@ -102,8 +102,8 @@ fi
 
 desktop="${XDG_CURRENT_DESKTOP:-}"
 if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || ":${desktop,,}:" == *:hyprland:* ]]; then
-    if ! command -v wtype >/dev/null; then
-        echo "!!  Install wtype for native typing on Hyprland."
+    if ! command -v hyprctl >/dev/null; then
+        echo "!!  Hyprland's hyprctl is required for automatic paste."
     fi
     echo '    Bind dev.altic.FluidSiren:toggle_dictation in Hyprland (see README).'
 elif ! pgrep -x ydotoold >/dev/null 2>&1; then

@@ -11,7 +11,7 @@ depends=('gtk4' 'gtk4-layer-shell' 'pipewire' 'wl-clipboard')
 # (pinned by whisper-rs-sys 0.13) mis-generates structs against libclang 22.
 makedepends=('rust' 'cargo' 'cmake' 'gcc' 'clang21')
 optdepends=('ollama: local LLM transcript cleanup'
-            'wtype: typing on Hyprland'
+            'hyprland: automatic paste via hyprctl'
             'xdg-desktop-portal-hyprland: global shortcut on Hyprland'
             'ydotool: typing on KDE')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

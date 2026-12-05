@@ -223,12 +223,7 @@ fn process(
 
     if deliver_transcript && !text.is_empty() {
         let started = Instant::now();
-        if let Err(e) = inject::copy_text(&text) {
-            on_event(EngineEvent::Error(format!("clipboard copy failed: {e:#}")));
-        }
-        if let Err(e) = inject::type_text(&text) {
-            on_event(EngineEvent::Error(format!("injection failed: {e:#}")));
-        }
+        inject::deliver_text(&text, |error| on_event(EngineEvent::Error(error)));
         tracing::info!(elapsed_ms = started.elapsed().as_millis(), "transcript delivery finished");
     }
     on_event(EngineEvent::Transcript(text.clone()));
