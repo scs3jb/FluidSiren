@@ -102,10 +102,10 @@ fi
 
 desktop="${XDG_CURRENT_DESKTOP:-}"
 if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || ":${desktop,,}:" == *:hyprland:* ]]; then
-    if ! command -v hyprctl >/dev/null; then
-        echo "!!  Hyprland's hyprctl is required for automatic paste."
+    if ! bash "$here/scripts/check-hyprland-hotkey.sh"; then
+        echo '!!  Files installed, but Hyprland hotkey setup is not confirmed.'
+        echo '    After setup, recheck with: bash scripts/check-hyprland-hotkey.sh'
     fi
-    echo '    Bind dev.altic.FluidSiren:toggle_dictation in Hyprland (see README).'
 elif ! pgrep -x ydotoold >/dev/null 2>&1; then
     echo "!!  ydotoold is not running — typing won't work until it is."
     echo "    Try: systemctl --user enable --now ydotool   (unit name varies by distro)"

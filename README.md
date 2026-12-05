@@ -49,7 +49,8 @@ your Hyprland config. Change the key there when needed.
 
 ```lua
 -- hyprland.lua
-hl.bind("F12", hl.dsp.global("dev.altic.FluidSiren:toggle_dictation"))
+hl.bind("F12", hl.dsp.global("dev.altic.FluidSiren:toggle_dictation"),
+    { desc = "dev.altic.FluidSiren:toggle_dictation" })
 ```
 
 ```ini
@@ -57,8 +58,12 @@ hl.bind("F12", hl.dsp.global("dev.altic.FluidSiren:toggle_dictation"))
 bind = , F12, global, dev.altic.FluidSiren:toggle_dictation
 ```
 
-Reload the Hyprland config, start FluidSiren, and check that
-`hyprctl globalshortcuts` lists `dev.altic.FluidSiren:toggle_dictation`.
+Reload the Hyprland config, start FluidSiren, and press your configured key.
+The installer checks the active compositor without editing your config or sending
+input. To recheck from a Hyprland terminal, run `bash scripts/check-hyprland-hotkey.sh`
+(requires `jq`). Keep the Lua description when changing the key: Hyprland exposes
+that description, but not the Lua dispatch target, in its active bind list.
+`hyprctl globalshortcuts` shows portal registration, not whether a key is bound.
 
 The blue waveform means FluidSiren is processing the previous recording.
 Wait for it to disappear before starting another dictation.
