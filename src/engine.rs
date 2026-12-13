@@ -4,7 +4,7 @@
 //! `Clone`-able, `Send` handle by sending commands; it reports progress through
 //! an event callback.
 
-use crate::asr::Transcriber;
+use crate::asr::LoadedTranscriber;
 use crate::audio::{Recorder, WHISPER_SAMPLE_RATE};
 use crate::config::Config;
 use crate::{enhance, inject};
@@ -58,12 +58,10 @@ pub struct DictationEngine {
 }
 
 impl DictationEngine {
-    /// Spawn the engine thread. `cfg` is shared so the UI can change settings
-    /// (e.g. toggle enhancement) live. Changing the whisper model still needs a
-    /// reload (not yet wired).
+    /// Spawn the engine thread. The engine reads settings again for each dictation.
     pub fn spawn(
         cfg: Arc<Mutex<Config>>,
-        transcriber: Box<dyn Transcriber>,
+        transcriber: LoadedTranscriber,
         on_event: EventCallback,
         deliver_transcript: bool,
     ) -> Self {
@@ -153,7 +151,7 @@ impl DictationEngine {
 
 fn run(
     cfg: Arc<Mutex<Config>>,
-    transcriber: Box<dyn Transcriber>,
+    mut transcriber: LoadedTranscriber,
     deliver_transcript: bool,
     cmd_rx: mpsc::Receiver<Command>,
     on_event: EventCallback,
@@ -163,6 +161,7 @@ fn run(
         .enable_all()
         .build()
         .expect("engine tokio runtime");
+    let mut config = cfg.lock().unwrap().clone();
     let mut current: Option<Recorder> = None;
 
     while let Ok(cmd) = cmd_rx.recv() {
@@ -188,9 +187,9 @@ fn run(
             Command::Stop { reply } => {
                 let text = current.take().map_or_else(String::new, |recorder| {
                     process(
-                        &*transcriber,
+                        &mut transcriber,
                         &rt,
-                        &cfg,
+                        &mut config,
                         deliver_transcript,
                         &on_event,
                         recorder.stop(),
@@ -204,9 +203,9 @@ fn run(
             }
             Command::Process { audio, reply } => {
                 let text = process(
-                    &*transcriber,
+                    &mut transcriber,
                     &rt,
-                    &cfg,
+                    &mut config,
                     deliver_transcript,
                     &on_event,
                     audio,
@@ -221,9 +220,9 @@ fn run(
 }
 
 fn process(
-    transcriber: &dyn Transcriber,
+    transcriber: &mut LoadedTranscriber,
     rt: &tokio::runtime::Runtime,
-    cfg: &Arc<Mutex<Config>>,
+    config: &mut Config,
     deliver_transcript: bool,
     on_event: &EventCallback,
     audio: Vec<f32>,
@@ -236,8 +235,11 @@ fn process(
     tracing::info!("processing {secs:.1}s clip");
     on_event(EngineEvent::Processing);
 
+    if let Ok(latest) = Config::load() {
+        *config = latest;
+    }
     let started = Instant::now();
-    let raw = match transcriber.transcribe(&audio) {
+    let raw = match rt.block_on(transcriber.transcribe(config, &audio)) {
         Ok(t) => t,
         Err(e) => {
             on_event(EngineEvent::Error(format!("transcription failed: {e:#}")));
@@ -250,10 +252,12 @@ fn process(
     );
 
     // Reload from disk so edits made by the `--settings` process take effect
-    // (enhancement toggle, Ollama settings). Falls back to the in-memory copy.
-    let snapshot = Config::load().unwrap_or_else(|_| cfg.lock().unwrap().clone());
+    // even if they were made while transcription was running.
+    if let Ok(latest) = Config::load() {
+        *config = latest;
+    }
     let started = Instant::now();
-    let text = rt.block_on(enhance::maybe_enhance(&snapshot, raw));
+    let text = rt.block_on(enhance::maybe_enhance(config, raw));
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis(),
         "cleanup finished"
@@ -274,6 +278,50 @@ fn process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires cached tiny.en and base.en models and a WAV they transcribe differently"]
+    fn changes_speech_model_between_dictations() {
+        // Run with fresh XDG_CONFIG_HOME, a scratch XDG_DATA_HOME containing
+        // both model files, and FLUIDSIREN_RELOAD_TEST_WAV pointing to the clip.
+        assert!(std::env::var_os("XDG_CONFIG_HOME").is_some());
+        assert!(std::env::var_os("XDG_DATA_HOME").is_some());
+        assert!(!Config::config_path().unwrap().exists());
+        let clip = std::env::var_os("FLUIDSIREN_RELOAD_TEST_WAV").unwrap();
+        let audio = crate::audio::load_wav(std::path::Path::new(&clip)).unwrap();
+        let mut config = Config {
+            whisper_model: "tiny.en".into(),
+            ..Config::default()
+        };
+        assert!(config.model_path().unwrap().is_file());
+        config.save().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let model = rt.block_on(LoadedTranscriber::load(&config)).unwrap();
+        let engine = DictationEngine::spawn(
+            Arc::new(Mutex::new(config.clone())),
+            model,
+            Box::new(|_| {}),
+            false,
+        );
+
+        let tiny = engine.process_blocking(audio.clone());
+        config.whisper_model = "base.en".into();
+        assert!(config.model_path().unwrap().is_file());
+        config.save().unwrap();
+        let base = engine.process_blocking(audio.clone());
+        assert!(!tiny.is_empty() && !base.is_empty());
+        assert_ne!(tiny, base);
+
+        config.whisper_model = "invalid-for-reload-test".into();
+        std::fs::write(config.model_path().unwrap(), b"not a Whisper model").unwrap();
+        config.save().unwrap();
+        assert_eq!(engine.process_blocking(audio.clone()), base);
+
+        config.whisper_model = "tiny.en".into();
+        config.save().unwrap();
+        assert_eq!(engine.process_blocking(audio), tiny);
+        engine.shutdown();
+    }
 
     #[test]
     fn controls_during_processing_do_not_queue_a_recording() {

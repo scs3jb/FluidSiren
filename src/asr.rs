@@ -18,9 +18,42 @@ pub trait Transcriber: Send {
     fn transcribe(&self, audio_16k_mono: &[f32]) -> Result<String>;
 }
 
+/// Owns the current speech model and the settings it was loaded with.
+pub struct LoadedTranscriber {
+    config: Config,
+    inner: Box<dyn Transcriber>,
+}
+
+impl LoadedTranscriber {
+    pub async fn load(config: &Config) -> Result<Self> {
+        Ok(Self {
+            inner: load_transcriber(config).await?,
+            config: config.clone(),
+        })
+    }
+
+    pub async fn transcribe(&mut self, config: &Config, audio: &[f32]) -> Result<String> {
+        let changed = self.config.provider != config.provider
+            || (config.provider != "parakeet"
+                && (self.config.whisper_model != config.whisper_model
+                    || self.config.language != config.language));
+        if changed {
+            match Self::load(config).await {
+                Ok(replacement) => *self = replacement,
+                Err(error) => tracing::warn!(
+                    provider = %config.provider,
+                    whisper_model = %config.whisper_model,
+                    "could not load the selected speech model; using the previous model: {error:#}"
+                ),
+            }
+        }
+        self.inner.transcribe(audio)
+    }
+}
+
 /// Build the transcriber selected by `config.provider`, downloading its model on
 /// first use. Falls back to Whisper for an unknown provider.
-pub async fn load_transcriber(cfg: &Config) -> Result<Box<dyn Transcriber>> {
+async fn load_transcriber(cfg: &Config) -> Result<Box<dyn Transcriber>> {
     match cfg.provider.as_str() {
         "parakeet" => {
             #[cfg(feature = "parakeet")]

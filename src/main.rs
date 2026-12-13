@@ -85,7 +85,7 @@ fn main() -> Result<()> {
     // Model download + load (snapshot of the shared config).
     let snapshot = cfg.lock().unwrap().clone();
     let rt = tokio::runtime::Runtime::new()?;
-    let transcriber = rt.block_on(asr::load_transcriber(&snapshot))?;
+    let transcriber = rt.block_on(asr::LoadedTranscriber::load(&snapshot))?;
     drop(rt); // the engine builds its own runtime; release this one.
 
     // Start and warm Ollama in the background so neither service activation

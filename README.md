@@ -116,7 +116,7 @@ options, not part of the automated suite.
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `provider` | `whisper` | `whisper` \| `parakeet` (switch in Settings; restart to apply) |
+| `provider` | `whisper` | `whisper` \| `parakeet` |
 | `whisper_model` | `base.en` | any whisper.cpp ggml name (`tiny.en`, `small.en`, `large-v3`, …) |
 | `language` | `en` | or `auto` |
 | `enhance` | `false` | Ollama cleanup pass |
@@ -126,7 +126,10 @@ options, not part of the automated suite.
 | `hotkey_key` | `F12` | hotkey (e.g. `F12`, `Ctrl+Shift+D`); change it in Settings to update the FluidSiren-managed binding |
 
 The settings window runs as a separate process and edits this file; the running
-app picks up changes (enhancement, hotkey) live.
+app picks up changes live. The next dictation uses the saved provider, Whisper
+model, and language. The first dictation after a switch may take longer as the
+model loads or downloads. If loading fails, the app logs the error and uses the
+previous model.
 
 ## Speech models
 
