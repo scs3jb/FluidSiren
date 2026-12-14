@@ -3,8 +3,12 @@
 //! The tray and overlay run on background threads. Only the settings process
 //! needs Slint and its Wayland window loop.
 
+mod icons;
+
+use crate::asr::ModelStatus;
 use crate::config::Config;
 use crate::engine::{DictationEngine, EngineEvent, EventCallback};
+use icons::Glyph;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -14,29 +18,59 @@ use slint::ComponentHandle;
 // Pull in the Rust generated from `ui/main.slint` (Overlay + Settings).
 slint::include_modules!();
 
-/// Coarse state used to drive the tray icon / tooltip and overlay dot.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What the tray shows: model preparation, then the dictation cycle.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum TrayState {
+    Downloading { model: String, percent: Option<u8> },
+    Loading { model: String },
+    Unavailable(String),
     Idle,
     Recording,
     Processing,
 }
 
 impl TrayState {
-    fn label(self) -> &'static str {
-        match self {
-            TrayState::Idle => "Idle",
-            TrayState::Recording => "Recording",
-            TrayState::Processing => "Transcribing",
+    fn from_event(ev: &EngineEvent) -> Self {
+        match ev {
+            EngineEvent::Model(ModelStatus::Downloading { model, percent }) => {
+                TrayState::Downloading {
+                    model: model.clone(),
+                    percent: *percent,
+                }
+            }
+            EngineEvent::Model(ModelStatus::Loading { model }) => TrayState::Loading {
+                model: model.clone(),
+            },
+            EngineEvent::ModelUnavailable(error) => TrayState::Unavailable(error.clone()),
+            EngineEvent::Recording(_) => TrayState::Recording,
+            EngineEvent::Processing | EngineEvent::Transcript(_) => TrayState::Processing,
+            EngineEvent::Idle | EngineEvent::Error(_) => TrayState::Idle,
         }
     }
 
-    /// Freedesktop icon names present in standard KDE/Plasma icon themes.
-    fn icon(self) -> &'static str {
+    fn label(&self) -> String {
         match self {
-            TrayState::Idle => "audio-input-microphone",
-            TrayState::Recording => "media-record",
-            TrayState::Processing => "view-refresh",
+            TrayState::Downloading {
+                model,
+                percent: Some(p),
+            } => format!("Downloading speech model {model}: {p}%"),
+            TrayState::Downloading { model, .. } => format!("Downloading speech model {model}…"),
+            TrayState::Loading { model } => format!("Loading speech model {model}…"),
+            TrayState::Unavailable(error) => format!("Speech model unavailable: {error}"),
+            TrayState::Idle => "Ready".into(),
+            TrayState::Recording => "Recording".into(),
+            TrayState::Processing => "Transcribing".into(),
+        }
+    }
+
+    fn glyph(&self) -> Glyph {
+        match self {
+            TrayState::Downloading { .. } => Glyph::Download,
+            TrayState::Loading { .. } => Glyph::LoadingMic,
+            TrayState::Unavailable(_) => Glyph::Unavailable,
+            TrayState::Idle => Glyph::Mic,
+            TrayState::Recording => Glyph::Recording,
+            TrayState::Processing => Glyph::Transcribing,
         }
     }
 }
@@ -57,40 +91,47 @@ impl ksni::Tray for FluidTray {
         "FluidSiren".into()
     }
 
+    // Drawn pixmaps, not theme names, so each state has a fixed colour. An
+    // empty icon name makes hosts use the pixmap.
     fn icon_name(&self) -> String {
-        self.state.icon().into()
+        String::new()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        icons::pixmaps(self.state.glyph())
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "FluidSiren".into(),
-            description: format!("Status: {}", self.state.label()),
-            icon_name: self.state.icon().into(),
+            description: self.state.label(),
+            icon_pixmap: icons::pixmaps(self.state.glyph()),
             ..Default::default()
         }
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
-        let recording = self.state != TrayState::Idle;
+        let (label, icon, enabled) = match &self.state {
+            TrayState::Downloading { .. } | TrayState::Loading { .. } => {
+                (self.state.label(), "content-loading", false)
+            }
+            TrayState::Unavailable(_) => ("Retry loading speech model".into(), "view-refresh", true),
+            TrayState::Idle => ("Start dictation".into(), "media-record", true),
+            TrayState::Recording => ("Stop dictation".into(), "media-playback-stop", true),
+            TrayState::Processing => ("Stop dictation".into(), "media-playback-stop", false),
+        };
         vec![
             StandardItem {
-                enabled: self.state != TrayState::Processing,
-                label: if recording {
-                    "Stop dictation".into()
-                } else {
-                    "Start dictation".into()
-                },
-                icon_name: if recording {
-                    "media-playback-stop".into()
-                } else {
-                    "media-record".into()
-                },
+                enabled,
+                label,
+                icon_name: icon.into(),
                 activate: Box::new(|this: &mut Self| {
-                    if this.state == TrayState::Idle {
-                        this.engine.start();
-                    } else {
+                    // Start also retries loading when the model is unavailable.
+                    if this.state == TrayState::Recording {
                         this.engine.stop();
+                    } else {
+                        this.engine.start();
                     }
                 }),
                 ..Default::default()
@@ -132,23 +173,32 @@ impl ksni::Tray for FluidTray {
     }
 }
 
+/// Latest tray state, plus the tray handle once the tray is running.
+struct TraySlot {
+    state: TrayState,
+    handle: Option<ksni::blocking::Handle<FluidTray>>,
+}
+
 /// Wire the tray and overlay to the engine and wait for the user to quit.
 pub fn run(build_engine: impl FnOnce(EventCallback) -> DictationEngine) -> anyhow::Result<()> {
-    // 2. A slot for the tray handle. Breaks the cycle: the engine callback needs
-    //    the handle to refresh the tray, but the tray needs the engine.
-    let tray_slot: Arc<Mutex<Option<ksni::blocking::Handle<FluidTray>>>> =
-        Arc::new(Mutex::new(None));
+    // 2. The latest tray state and, once spawned, the tray handle. Breaks the
+    //    cycle: the engine callback needs the handle to refresh the tray, but
+    //    the tray needs the engine. The engine starts loading the model at once,
+    //    so the callback records each state here and the tray starts from the
+    //    latest one instead of missing early updates.
+    let tray_slot: Arc<Mutex<TraySlot>> = Arc::new(Mutex::new(TraySlot {
+        state: TrayState::Loading {
+            model: String::new(),
+        },
+        handle: None,
+    }));
 
     // 3. Engine, built with a callback that updates the tray icon/tooltip and the
     //    bottom-center recording overlay (a separate GTK4 layer-shell process).
     let cb_slot = tray_slot.clone();
     let overlay = std::sync::Arc::new(crate::overlay::OverlayController::new());
     let callback: EventCallback = Box::new(move |ev: EngineEvent| {
-        let tray_state = match &ev {
-            EngineEvent::Recording(_) => TrayState::Recording,
-            EngineEvent::Processing | EngineEvent::Transcript(_) => TrayState::Processing,
-            EngineEvent::Idle | EngineEvent::Error(_) => TrayState::Idle,
-        };
+        let tray_state = TrayState::from_event(&ev);
         match &ev {
             EngineEvent::Recording(level) => overlay.show_recording(level.clone()),
             EngineEvent::Processing => overlay.set_transcribing(),
@@ -156,10 +206,18 @@ pub fn run(build_engine: impl FnOnce(EventCallback) -> DictationEngine) -> anyho
                 tracing::error!("{error}");
                 overlay.hide();
             }
+            EngineEvent::ModelUnavailable(error) => {
+                tracing::error!("speech model unavailable: {error}");
+            }
             EngineEvent::Idle => overlay.hide(),
-            EngineEvent::Transcript(_) => {}
+            EngineEvent::Transcript(_) | EngineEvent::Model(_) => {}
         }
-        if let Some(h) = cb_slot.lock().unwrap().as_ref() {
+        let mut slot = cb_slot.lock().unwrap();
+        if slot.state == tray_state {
+            return;
+        }
+        slot.state = tray_state.clone();
+        if let Some(h) = slot.handle.as_ref() {
             h.update(|t| t.state = tray_state);
         }
     });
@@ -167,19 +225,22 @@ pub fn run(build_engine: impl FnOnce(EventCallback) -> DictationEngine) -> anyho
     let engine = build_engine(callback);
 
     // 4. Spawn the tray (its own background thread; non-fatal if SNI is absent).
+    //    Hold the slot while spawning so no state change lands in between.
     let (quit, wait_for_quit) = mpsc::channel();
+    let mut slot = tray_slot.lock().unwrap();
     let tray = FluidTray {
-        state: TrayState::Idle,
+        state: slot.state.clone(),
         engine: engine.clone(),
         quit: quit.clone(),
     };
     match tray.spawn() {
-        Ok(h) => *tray_slot.lock().unwrap() = Some(h),
+        Ok(h) => slot.handle = Some(h),
         Err(e) => eprintln!(
             "FluidSiren: system tray unavailable ({e}). \
              Dictation still works via the global hotkey."
         ),
     }
+    drop(slot);
 
     // Retain a sender so the hotkey remains usable if there's no tray host.
     let _ = wait_for_quit.recv();

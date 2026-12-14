@@ -82,11 +82,7 @@ fn main() -> Result<()> {
         scope::reexec_in_own_scope_if_needed(&args);
     }
 
-    // Model download + load (snapshot of the shared config).
     let snapshot = cfg.lock().unwrap().clone();
-    let rt = tokio::runtime::Runtime::new()?;
-    let transcriber = rt.block_on(asr::LoadedTranscriber::load(&snapshot))?;
-    drop(rt); // the engine builds its own runtime; release this one.
 
     // Start and warm Ollama in the background so neither service activation
     // nor model loading delays the hotkey.
@@ -116,13 +112,17 @@ fn main() -> Result<()> {
 
     // Non-interactive test/automation modes — never touch the UI or hotkey.
     if test_mode {
+        // Load the model up front so a failure exits with an error.
+        let rt = tokio::runtime::Runtime::new()?;
+        let transcriber = rt.block_on(asr::LoadedTranscriber::load(&snapshot, &|_| {}))?;
+        drop(rt); // the engine builds its own runtime; release this one.
         let deliver_transcript = args.iter().any(|a| a == "--inject");
         if !deliver_transcript {
             eprintln!("(test mode: pass --inject to type and copy the transcript)");
         }
         let engine = DictationEngine::spawn(
             cfg.clone(),
-            transcriber,
+            Some(transcriber),
             Box::new(|ev| {
                 if let EngineEvent::Error(e) = ev {
                     eprintln!("Engine error: {e}");
@@ -150,12 +150,13 @@ fn main() -> Result<()> {
     }
 
     // The tray and overlay update through the engine's callback. Start the
-    // global hotkey here so it can drive that same engine.
+    // global hotkey here so it can drive that same engine. The engine downloads
+    // and loads the speech model in the background so the tray appears at once.
     let cfg_for_engine = cfg.clone();
     let cfg_for_hotkey = cfg.clone();
 
     ui::run(move |callback| {
-        let engine = DictationEngine::spawn(cfg_for_engine, transcriber, callback, true);
+        let engine = DictationEngine::spawn(cfg_for_engine, None, callback, true);
         spawn_hotkey_watcher(engine.clone(), cfg_for_hotkey);
         engine
     })

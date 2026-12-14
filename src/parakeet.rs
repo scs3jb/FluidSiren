@@ -1,7 +1,7 @@
 //! Parakeet TDT (NVIDIA NeMo transducer) ASR via sherpa-onnx — fast, accurate
 //! English dictation. The model (~460 MB download, int8) is fetched on first use.
 
-use crate::asr::Transcriber;
+use crate::asr::{ModelStatus, Progress, Transcriber};
 use crate::config::Config;
 use anyhow::{anyhow, Context, Result};
 use sherpa_rs::transducer::{TransducerConfig, TransducerRecognizer};
@@ -18,8 +18,8 @@ pub struct Parakeet {
 }
 
 impl Parakeet {
-    pub async fn load(_cfg: &Config) -> Result<Self> {
-        let dir = ensure_model().await?;
+    pub async fn load(_cfg: &Config, progress: Progress<'_>) -> Result<Self> {
+        let dir = ensure_model(progress).await?;
         let p = |f: &str| dir.join(f).to_string_lossy().into_owned();
         let threads = std::thread::available_parallelism()
             .map(|n| n.get() as i32)
@@ -37,6 +37,9 @@ impl Parakeet {
             ..Default::default()
         };
         println!("Loading Parakeet model...");
+        progress(ModelStatus::Loading {
+            model: "Parakeet".into(),
+        });
         let rec =
             TransducerRecognizer::new(config).map_err(|e| anyhow!("loading Parakeet: {e}"))?;
         Ok(Self {
@@ -53,7 +56,7 @@ impl Transcriber for Parakeet {
 }
 
 /// Ensure the Parakeet model is downloaded and extracted; return its directory.
-async fn ensure_model() -> Result<PathBuf> {
+async fn ensure_model(progress: Progress<'_>) -> Result<PathBuf> {
     let models = Config::models_dir()?;
     let dir = models.join(MODEL_NAME);
     if dir.join("encoder.int8.onnx").exists() {
@@ -69,7 +72,12 @@ async fn ensure_model() -> Result<PathBuf> {
         return Err(anyhow!("Parakeet download failed: {}", resp.status()));
     }
     // Stream to disk to avoid holding the whole ~460 MB archive in RAM.
-    crate::asr::stream_to_file(resp, &archive)
+    crate::asr::stream_to_file(resp, &archive, &|percent| {
+        progress(ModelStatus::Downloading {
+            model: "Parakeet".into(),
+            percent,
+        })
+    })
         .await
         .context("downloading Parakeet archive")?;
 

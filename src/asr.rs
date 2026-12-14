@@ -18,6 +18,18 @@ pub trait Transcriber: Send {
     fn transcribe(&self, audio_16k_mono: &[f32]) -> Result<String>;
 }
 
+/// Where a speech model is on its way to being usable, reported while loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelStatus {
+    /// Fetching the model; `percent` is `None` when the size is unknown.
+    Downloading { model: String, percent: Option<u8> },
+    /// Reading the model from disk into memory.
+    Loading { model: String },
+}
+
+/// Receives [`ModelStatus`] updates while a model is downloaded and loaded.
+pub type Progress<'a> = &'a dyn Fn(ModelStatus);
+
 /// Owns the current speech model and the settings it was loaded with.
 pub struct LoadedTranscriber {
     config: Config,
@@ -25,20 +37,22 @@ pub struct LoadedTranscriber {
 }
 
 impl LoadedTranscriber {
-    pub async fn load(config: &Config) -> Result<Self> {
+    pub async fn load(config: &Config, progress: Progress<'_>) -> Result<Self> {
         Ok(Self {
-            inner: load_transcriber(config).await?,
+            inner: load_transcriber(config, progress).await?,
             config: config.clone(),
         })
     }
 
-    pub async fn transcribe(&mut self, config: &Config, audio: &[f32]) -> Result<String> {
+    /// Load the model `config` selects if it differs from the current one.
+    /// Returns whether a reload was attempted; on failure the previous model stays.
+    pub async fn reload_if_changed(&mut self, config: &Config, progress: Progress<'_>) -> bool {
         let changed = self.config.provider != config.provider
             || (config.provider != "parakeet"
                 && (self.config.whisper_model != config.whisper_model
                     || self.config.language != config.language));
         if changed {
-            match Self::load(config).await {
+            match Self::load(config, progress).await {
                 Ok(replacement) => *self = replacement,
                 Err(error) => tracing::warn!(
                     provider = %config.provider,
@@ -47,21 +61,26 @@ impl LoadedTranscriber {
                 ),
             }
         }
+        changed
+    }
+
+    pub fn transcribe(&self, audio: &[f32]) -> Result<String> {
         self.inner.transcribe(audio)
     }
 }
 
 /// Build the transcriber selected by `config.provider`, downloading its model on
 /// first use. Falls back to Whisper for an unknown provider.
-async fn load_transcriber(cfg: &Config) -> Result<Box<dyn Transcriber>> {
+async fn load_transcriber(cfg: &Config, progress: Progress<'_>) -> Result<Box<dyn Transcriber>> {
     match cfg.provider.as_str() {
         "parakeet" => {
             #[cfg(feature = "parakeet")]
             {
-                Ok(Box::new(crate::parakeet::Parakeet::load(cfg).await?))
+                Ok(Box::new(crate::parakeet::Parakeet::load(cfg, progress).await?))
             }
             #[cfg(not(feature = "parakeet"))]
             {
+                let _ = progress;
                 Err(anyhow!(
                     "Parakeet support not built in (rebuild with --features parakeet)"
                 ))
@@ -71,15 +90,18 @@ async fn load_transcriber(cfg: &Config) -> Result<Box<dyn Transcriber>> {
             if other != "whisper" {
                 tracing::warn!("unknown provider '{other}', using whisper");
             }
-            let path = ensure_whisper_model(cfg).await?;
+            let path = ensure_whisper_model(cfg, progress).await?;
             println!("Loading whisper model '{}'...", cfg.whisper_model);
+            progress(ModelStatus::Loading {
+                model: cfg.whisper_model.clone(),
+            });
             Ok(Box::new(Whisper::load(&path, &cfg.language)?))
         }
     }
 }
 
 /// Ensure the configured ggml whisper model exists locally, downloading if needed.
-async fn ensure_whisper_model(cfg: &Config) -> Result<std::path::PathBuf> {
+async fn ensure_whisper_model(cfg: &Config, progress: Progress<'_>) -> Result<std::path::PathBuf> {
     let path = cfg.model_path()?;
     if path.exists() {
         return Ok(path);
@@ -102,7 +124,13 @@ async fn ensure_whisper_model(cfg: &Config) -> Result<std::path::PathBuf> {
     }
     // Stream to disk so the whole (hundreds of MB) model never sits in RAM.
     let tmp = path.with_extension("part");
-    stream_to_file(resp, &tmp)
+    let model = cfg.whisper_model.clone();
+    stream_to_file(resp, &tmp, &|percent| {
+        progress(ModelStatus::Downloading {
+            model: model.clone(),
+            percent,
+        })
+    })
         .await
         .with_context(|| format!("downloading {url}"))?;
     tokio::fs::rename(&tmp, &path).await?;
@@ -112,22 +140,42 @@ async fn ensure_whisper_model(cfg: &Config) -> Result<std::path::PathBuf> {
 
 /// Stream an HTTP response body to `path` chunk-by-chunk so a large download never
 /// has to be held fully in memory. The caller renames/extracts afterward.
-pub(crate) async fn stream_to_file(resp: reqwest::Response, path: &Path) -> Result<()> {
+/// `on_percent` is called once up front and again each time the whole-number
+/// percentage changes (always `None` when the server sends no length).
+pub(crate) async fn stream_to_file(
+    resp: reqwest::Response,
+    path: &Path,
+    on_percent: &dyn Fn(Option<u8>),
+) -> Result<()> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
     let mut file = tokio::fs::File::create(path)
         .await
         .context("creating download file")?;
+    let total = resp.content_length().filter(|&n| n > 0);
+    let mut received = 0u64;
+    let mut last = download_percent(received, total);
+    on_percent(last);
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("reading download chunk")?;
         file.write_all(&chunk)
             .await
             .context("writing download chunk")?;
+        received += chunk.len() as u64;
+        let percent = download_percent(received, total);
+        if percent != last {
+            last = percent;
+            on_percent(percent);
+        }
     }
     file.flush().await.context("flushing download")?;
     Ok(())
+}
+
+fn download_percent(received: u64, total: Option<u64>) -> Option<u8> {
+    total.map(|total| (received.min(total) * 100 / total) as u8)
 }
 
 /// A loaded whisper model.
@@ -181,5 +229,19 @@ impl Transcriber for Whisper {
             text.push_str(&state.full_get_segment_text(i).unwrap_or_default());
         }
         Ok(text.trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::download_percent;
+
+    #[test]
+    fn download_percent_is_whole_and_capped() {
+        assert_eq!(download_percent(0, Some(200)), Some(0));
+        assert_eq!(download_percent(99, Some(200)), Some(49));
+        assert_eq!(download_percent(200, Some(200)), Some(100));
+        assert_eq!(download_percent(500, Some(200)), Some(100));
+        assert_eq!(download_percent(10, None), None);
     }
 }

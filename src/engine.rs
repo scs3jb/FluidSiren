@@ -4,7 +4,7 @@
 //! `Clone`-able, `Send` handle by sending commands; it reports progress through
 //! an event callback.
 
-use crate::asr::LoadedTranscriber;
+use crate::asr::{LoadedTranscriber, ModelStatus};
 use crate::audio::{Recorder, WHISPER_SAMPLE_RATE};
 use crate::config::Config;
 use crate::{enhance, inject};
@@ -16,6 +16,10 @@ use std::time::Instant;
 /// State changes emitted by the engine (drive an overlay/tray in the UI milestone).
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
+    /// The speech model is being downloaded or loaded; dictation waits for it.
+    Model(ModelStatus),
+    /// The speech model could not be loaded. The next start request retries.
+    ModelUnavailable(String),
     Recording(Arc<AtomicU32>),
     Processing,
     #[allow(dead_code)] // carried for the future live overlay; UI ignores it now
@@ -27,6 +31,7 @@ pub enum EngineEvent {
 pub type EventCallback = Box<dyn Fn(EngineEvent) + Send + 'static>;
 
 enum Command {
+    LoadModel,
     Start,
     Stop {
         reply: Option<Sender<String>>,
@@ -45,6 +50,10 @@ enum Control {
 }
 
 enum Phase {
+    /// Downloading/loading the speech model; recording controls are ignored.
+    Loading,
+    /// No speech model; a start request retries loading instead of recording.
+    Unavailable,
     Idle,
     Recording,
     Processing,
@@ -59,14 +68,20 @@ pub struct DictationEngine {
 
 impl DictationEngine {
     /// Spawn the engine thread. The engine reads settings again for each dictation.
+    /// With no `transcriber`, the thread loads the configured model itself and
+    /// reports progress as [`EngineEvent::Model`] before accepting dictation.
     pub fn spawn(
         cfg: Arc<Mutex<Config>>,
-        transcriber: LoadedTranscriber,
+        transcriber: Option<LoadedTranscriber>,
         on_event: EventCallback,
         deliver_transcript: bool,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
-        let phase = Arc::new(Mutex::new(Phase::Idle));
+        let phase = Arc::new(Mutex::new(if transcriber.is_some() {
+            Phase::Idle
+        } else {
+            Phase::Loading
+        }));
         let worker_phase = phase.clone();
         std::thread::Builder::new()
             .name("dictation-engine".into())
@@ -136,6 +151,13 @@ impl DictationEngine {
             (Phase::Recording, Control::Stop(reply)) => {
                 (Phase::Processing, Command::Stop { reply })
             }
+            (Phase::Unavailable, Control::Start | Control::Toggle) => {
+                (Phase::Loading, Command::LoadModel)
+            }
+            (Phase::Loading, _) => {
+                tracing::debug!("recording control ignored while the speech model loads");
+                return;
+            }
             (Phase::Processing, _) => {
                 tracing::debug!("recording control ignored while processing a dictation");
                 return;
@@ -151,7 +173,7 @@ impl DictationEngine {
 
 fn run(
     cfg: Arc<Mutex<Config>>,
-    mut transcriber: LoadedTranscriber,
+    transcriber: Option<LoadedTranscriber>,
     deliver_transcript: bool,
     cmd_rx: mpsc::Receiver<Command>,
     on_event: EventCallback,
@@ -163,9 +185,19 @@ fn run(
         .expect("engine tokio runtime");
     let mut config = cfg.lock().unwrap().clone();
     let mut current: Option<Recorder> = None;
+    let mut transcriber = match transcriber {
+        Some(loaded) => Some(loaded),
+        None => load_model(&rt, &config, &on_event, &phase),
+    };
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
+            Command::LoadModel => {
+                if let Ok(latest) = Config::load() {
+                    config = latest;
+                }
+                transcriber = load_model(&rt, &config, &on_event, &phase);
+            }
             Command::Start => match Recorder::start() {
                 Ok(r) => {
                     let level = r.level();
@@ -185,16 +217,18 @@ fn run(
                 }
             },
             Command::Stop { reply } => {
-                let text = current.take().map_or_else(String::new, |recorder| {
-                    process(
-                        &mut transcriber,
+                let recorded = current.take().map(Recorder::stop);
+                let text = match (recorded, transcriber.as_mut()) {
+                    (Some(audio), Some(transcriber)) => process(
+                        transcriber,
                         &rt,
                         &mut config,
                         deliver_transcript,
                         &on_event,
-                        recorder.stop(),
-                    )
-                });
+                        audio,
+                    ),
+                    _ => String::new(),
+                };
                 *phase.lock().unwrap() = Phase::Idle;
                 on_event(EngineEvent::Idle);
                 if let Some(tx) = reply {
@@ -202,19 +236,44 @@ fn run(
                 }
             }
             Command::Process { audio, reply } => {
-                let text = process(
-                    &mut transcriber,
-                    &rt,
-                    &mut config,
-                    deliver_transcript,
-                    &on_event,
-                    audio,
-                );
+                let text = transcriber.as_mut().map_or_else(String::new, |transcriber| {
+                    process(
+                        transcriber,
+                        &rt,
+                        &mut config,
+                        deliver_transcript,
+                        &on_event,
+                        audio,
+                    )
+                });
                 *phase.lock().unwrap() = Phase::Idle;
                 on_event(EngineEvent::Idle);
                 let _ = reply.send(text);
             }
             Command::Shutdown => break,
+        }
+    }
+}
+
+/// Download/load the configured model, reporting progress, and set the phase
+/// to `Idle` on success or `Unavailable` on failure.
+fn load_model(
+    rt: &tokio::runtime::Runtime,
+    config: &Config,
+    on_event: &EventCallback,
+    phase: &Mutex<Phase>,
+) -> Option<LoadedTranscriber> {
+    let progress = |status| on_event(EngineEvent::Model(status));
+    match rt.block_on(LoadedTranscriber::load(config, &progress)) {
+        Ok(loaded) => {
+            *phase.lock().unwrap() = Phase::Idle;
+            on_event(EngineEvent::Idle);
+            Some(loaded)
+        }
+        Err(e) => {
+            *phase.lock().unwrap() = Phase::Unavailable;
+            on_event(EngineEvent::ModelUnavailable(format!("{e:#}")));
+            None
         }
     }
 }
@@ -238,8 +297,14 @@ fn process(
     if let Ok(latest) = Config::load() {
         *config = latest;
     }
+    // A model change in settings is picked up here; show its download/load,
+    // then return to the transcribing state.
+    let progress = |status| on_event(EngineEvent::Model(status));
+    if rt.block_on(transcriber.reload_if_changed(config, &progress)) {
+        on_event(EngineEvent::Processing);
+    }
     let started = Instant::now();
-    let raw = match rt.block_on(transcriber.transcribe(config, &audio)) {
+    let raw = match transcriber.transcribe(&audio) {
         Ok(t) => t,
         Err(e) => {
             on_event(EngineEvent::Error(format!("transcription failed: {e:#}")));
@@ -296,10 +361,10 @@ mod tests {
         assert!(config.model_path().unwrap().is_file());
         config.save().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let model = rt.block_on(LoadedTranscriber::load(&config)).unwrap();
+        let model = rt.block_on(LoadedTranscriber::load(&config, &|_| {})).unwrap();
         let engine = DictationEngine::spawn(
             Arc::new(Mutex::new(config.clone())),
-            model,
+            Some(model),
             Box::new(|_| {}),
             false,
         );
@@ -345,5 +410,29 @@ mod tests {
         *engine.phase.lock().unwrap() = Phase::Idle;
         engine.toggle();
         assert!(matches!(rx.try_recv(), Ok(Command::Start)));
+    }
+
+    #[test]
+    fn controls_wait_for_the_model_and_retry_after_a_failure() {
+        let (cmd_tx, rx) = mpsc::channel();
+        let engine = DictationEngine {
+            cmd_tx,
+            phase: Arc::new(Mutex::new(Phase::Loading)),
+        };
+
+        // Presses while the model loads must not queue a late recording.
+        engine.toggle();
+        engine.start();
+        engine.stop();
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        // With no model, stopping does nothing and starting retries the load.
+        *engine.phase.lock().unwrap() = Phase::Unavailable;
+        engine.stop();
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        engine.toggle();
+        assert!(matches!(rx.try_recv(), Ok(Command::LoadModel)));
+        engine.toggle();
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 }
