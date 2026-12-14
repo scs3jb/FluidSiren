@@ -12,6 +12,37 @@ features="${1:-}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here"
 
+# bindgen (whisper-rs-sys, sherpa-rs-sys) needs libclang. Some distros (Fedora)
+# ship only a versioned libclang.so.N that clang-sys doesn't discover, and
+# libclang >= 22 generates broken struct layouts for whisper.cpp's headers
+# ("attempt to compute `1_usize - 216_usize`"). Unless the user set
+# LIBCLANG_PATH, pick the newest installed libclang older than 22, else any.
+if [[ -z "${LIBCLANG_PATH:-}" ]]; then
+    shopt -s nullglob
+    good_dir="" good_ver=0 any_dir=""
+    for lib in /usr/lib64/llvm*/lib64/libclang.so* /usr/lib/llvm*/lib/libclang.so* \
+               /usr/lib/llvm-*/lib/libclang*.so* /usr/lib64/libclang.so* \
+               /usr/lib/libclang.so* /usr/lib/x86_64-linux-gnu/libclang*.so*; do
+        [[ "$lib" == *libclang-cpp* ]] && continue
+        any_dir="${any_dir:-$(dirname "$lib")}"
+        if [[ "$(basename "$lib")" =~ ^libclang(-|\.so\.)([0-9]+) ]]; then
+            ver="${BASH_REMATCH[2]}"
+            if (( ver < 22 && ver > good_ver )); then
+                good_ver="$ver" good_dir="$(dirname "$lib")"
+            fi
+        fi
+    done
+    shopt -u nullglob
+    if [[ -n "$good_dir" ]]; then
+        export LIBCLANG_PATH="$good_dir"
+    elif [[ -n "$any_dir" ]]; then
+        export LIBCLANG_PATH="$any_dir"
+        echo "warning: only libclang >= 22 found; if bindgen layout errors occur," \
+             "install libclang 21 (Fedora: clang21-libs)" >&2
+    fi
+    [[ -n "${LIBCLANG_PATH:-}" ]] && echo "==> Using libclang from $LIBCLANG_PATH"
+fi
+
 echo "==> Building release${features:+ (features: $features)} …"
 if [[ -n "$features" ]]; then
     cargo build --release --features "$features"
