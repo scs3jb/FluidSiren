@@ -25,7 +25,7 @@ mode="system"
 model="${OLLAMA_MODEL:-llama3.2:3b}"
 keep_alive="${OLLAMA_KEEP_ALIVE:-30m}"
 
-ollama_up() { curl -fsS --max-time 2 http://localhost:11434/api/tags >/dev/null 2>&1; }
+ollama_up() { curl -fsS --noproxy '*' --max-time 2 http://localhost:11434/api/tags >/dev/null 2>&1; }
 
 wait_up() {
     for _ in $(seq 1 30); do ollama_up && return 0; sleep 0.5; done

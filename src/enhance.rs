@@ -15,14 +15,30 @@ use std::time::Duration;
 /// request. Only the connect timeout is fixed here; each call sets its own overall
 /// budget with `RequestBuilder::timeout`. Building a rustls client is effectively
 /// infallible, so a failure here is a broken environment, not a runtime condition.
-fn http() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .build()
-            .expect("building shared HTTP client")
+///
+/// A loopback Ollama (the default) gets a client that ignores `HTTP_PROXY`:
+/// reqwest doesn't exempt localhost on its own, so with a proxy set and no
+/// `NO_PROXY`, every call would go to the proxy and enhancement would quietly
+/// fall back. A remote Ollama still honours the proxy environment.
+fn http(url: &str) -> &'static reqwest::Client {
+    static DIRECT: OnceLock<reqwest::Client> = OnceLock::new();
+    static PROXIED: OnceLock<reqwest::Client> = OnceLock::new();
+    let direct = is_loopback(url);
+    let slot = if direct { &DIRECT } else { &PROXIED };
+    slot.get_or_init(|| {
+        let builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+        let builder = if direct { builder.no_proxy() } else { builder };
+        builder.build().expect("building shared HTTP client")
     })
+}
+
+/// Whether `url` points at this machine (`localhost` or a loopback IP).
+fn is_loopback(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else { return false };
+    let Some(host) = parsed.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// How long to wait for a TCP connection to Ollama before giving up. Kept short
@@ -122,7 +138,7 @@ async fn enhance_inner(cfg: &Config, text: &str) -> anyhow::Result<String> {
         options: Options { temperature: 0.0 },
     };
 
-    let resp = http()
+    let resp = http(&url)
         .post(&url)
         .json(&body)
         .timeout(REQUEST_TIMEOUT)
@@ -261,7 +277,7 @@ pub async fn warm_up(cfg: &Config) -> anyhow::Result<()> {
         keep_alive: &cfg.ollama_keep_alive,
         options: Options { temperature: 0.0 },
     };
-    let resp = http()
+    let resp = http(&url)
         .post(&url)
         .json(&body)
         .timeout(WARMUP_TIMEOUT)
@@ -285,7 +301,7 @@ pub async fn warm_up(cfg: &Config) -> anyhow::Result<()> {
 pub async fn is_available(cfg: &Config) -> bool {
     async fn probe(cfg: &Config) -> anyhow::Result<bool> {
         let url = format!("{}/api/tags", cfg.ollama_url.trim_end_matches('/'));
-        let resp = http().get(&url).timeout(PROBE_TIMEOUT).send().await?;
+        let resp = http(&url).get(&url).timeout(PROBE_TIMEOUT).send().await?;
         Ok(resp.status().is_success())
     }
 
@@ -323,6 +339,18 @@ mod tests {
         c.ollama_url = "http://127.0.0.1:1".to_string();
         let out = maybe_enhance(&c, "raw transcript".to_string()).await;
         assert_eq!(out, "raw transcript");
+    }
+
+    #[test]
+    fn loopback_urls_bypass_the_proxy() {
+        for url in ["http://localhost:11434", "http://LOCALHOST", "http://127.0.0.1:11434",
+                    "http://127.8.9.10", "http://[::1]:11434"] {
+            assert!(is_loopback(url), "{url} should be loopback");
+        }
+        for url in ["http://ollama.lan:11434", "http://192.168.1.5:11434",
+                    "http://[2001:db8::1]", "not a url"] {
+            assert!(!is_loopback(url), "{url} should not be loopback");
+        }
     }
 
     #[test]
