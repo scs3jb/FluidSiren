@@ -78,8 +78,8 @@ bindir="$HOME/.local/bin"
 appsdir="$HOME/.local/share/applications"
 mkdir -p "$bindir" "$appsdir"
 
-install -Dm755 target/release/fluidsiren "$bindir/fluidsiren"
-install -Dm755 target/release/fluidsiren-overlay "$bindir/fluidsiren-overlay"
+# Rename into place (new inode) so a running FluidSiren is not written under.
+bash scripts/replace-files.sh "$bindir" target/release/fluidsiren target/release/fluidsiren-overlay
 echo "==> Installed binaries to $bindir"
 
 # Bundle the sherpa-onnx / onnxruntime libs (Parakeet provider) into
@@ -89,7 +89,7 @@ libs=(target/release/libsherpa-onnx-*.so* target/release/libonnxruntime.so*)
 if (( ${#libs[@]} )); then
     libdir="$HOME/.local/lib/fluidsiren"
     mkdir -p "$libdir"
-    cp -f "${libs[@]}" "$libdir/"
+    bash scripts/replace-files.sh "$libdir" "${libs[@]}"
     echo "==> Installed Parakeet libs to $libdir"
 fi
 

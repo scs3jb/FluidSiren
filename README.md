@@ -109,6 +109,8 @@ Small AMD GPUs are integrated ones, slower than the CPU (Radeon 610M: ~9 s a
 clip). Force a build with `scripts/install.sh cpu|cuda|vulkan`. The default
 model follows the build, but only when no config file exists yet.
 `bash scripts/test-backend.sh` tests the detection on fake hardware.
+Installing over a running FluidSiren is safe: files are renamed into place, so
+the app keeps the copies it loaded (`bash scripts/test-replace-files.sh`).
 
 Both `fluidsiren` and `fluidsiren-overlay` land in `target/release/` and must be
 installed side-by-side.
