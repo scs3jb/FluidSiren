@@ -32,11 +32,24 @@ pub struct Config {
     pub hotkey_key: String,
 }
 
+/// Default speech model for this build: Whisper turbo on a GPU build, Parakeet
+/// on a CPU build (faster and more accurate there; see README "Speech models").
+fn default_model() -> (&'static str, &'static str) {
+    if cfg!(any(feature = "cuda", feature = "vulkan")) {
+        ("whisper", "large-v3-turbo-q5_0")
+    } else if cfg!(feature = "parakeet") {
+        ("parakeet", "large-v3-turbo-q5_0")
+    } else {
+        ("whisper", "base.en")
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
+        let (provider, whisper_model) = default_model();
         Self {
-            provider: "whisper".to_string(),
-            whisper_model: "base.en".to_string(),
+            provider: provider.to_string(),
+            whisper_model: whisper_model.to_string(),
             language: "en".to_string(),
             enhance: false,
             ollama_model: "llama3.2:3b".to_string(),
@@ -98,5 +111,38 @@ impl Config {
 
     pub fn model_path(&self) -> Result<PathBuf> {
         Ok(Self::models_dir()?.join(format!("ggml-{}.bin", self.whisper_model)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_model_matches_the_build() {
+        let cfg = Config::default();
+        if cfg!(any(feature = "cuda", feature = "vulkan")) {
+            assert_eq!(
+                (cfg.provider.as_str(), cfg.whisper_model.as_str()),
+                ("whisper", "large-v3-turbo-q5_0")
+            );
+        } else if cfg!(feature = "parakeet") {
+            assert_eq!(cfg.provider, "parakeet");
+        } else {
+            assert_eq!(
+                (cfg.provider.as_str(), cfg.whisper_model.as_str()),
+                ("whisper", "base.en")
+            );
+        }
+    }
+
+    #[test]
+    fn saved_choice_beats_the_build_default() {
+        let cfg: Config =
+            toml::from_str("provider = \"whisper\"\nwhisper_model = \"medium.en\"\n").unwrap();
+        assert_eq!(
+            (cfg.provider.as_str(), cfg.whisper_model.as_str()),
+            ("whisper", "medium.en")
+        );
     }
 }

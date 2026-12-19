@@ -19,7 +19,7 @@ cleanup pass and a live waveform overlay. Nothing leaves your machine.
 
 ```bash
 git clone https://github.com/scs3jb/FluidSiren && cd FluidSiren
-scripts/install.sh                 # CPU; or: scripts/install.sh cuda | vulkan
+scripts/install.sh                 # picks CUDA / Vulkan / CPU for this machine
 ENABLE_AUTOSTART=1 scripts/install.sh   # …and start at login
 fluidsiren                         # runs in the system tray
 ```
@@ -91,6 +91,25 @@ cargo build --release --features cuda    # Nvidia GPU
 cargo build --release --features vulkan  # AMD GPU
 ```
 
+`scripts/install.sh` picks one with `scripts/backend.sh`:
+
+```mermaid
+flowchart TD
+    A{NVIDIA card?} -->|yes| B{nvcc?}
+    B -->|yes| CUDA[cuda build<br/>Whisper turbo]
+    B -->|no| V{glslc + Vulkan headers?}
+    A -->|no| D{AMD card with<br/>4 GiB+ VRAM?}
+    D -->|yes| V
+    D -->|no| CPU[cpu build<br/>Parakeet]
+    V -->|yes| VK[vulkan build<br/>Whisper turbo]
+    V -->|no| CPU
+```
+
+Small AMD GPUs are integrated ones, slower than the CPU (Radeon 610M: ~9 s a
+clip). Force a build with `scripts/install.sh cpu|cuda|vulkan`. The default
+model follows the build, but only when no config file exists yet.
+`bash scripts/test-backend.sh` tests the detection on fake hardware.
+
 Both `fluidsiren` and `fluidsiren-overlay` land in `target/release/` and must be
 installed side-by-side.
 
@@ -135,11 +154,30 @@ previous model.
 
 FluidSiren is focused on **English** dictation, with two on-device providers:
 
-- **Whisper** (default) — `whisper.cpp`; `.en` models from `tiny.en` to `medium.en`
-  are fast and English-only, `large-v3` is the most accurate.
-- **Parakeet TDT 0.6B v2** — NVIDIA NeMo transducer via sherpa-onnx; very fast and
-  accurate for English. ~460 MB int8 model, downloaded on first use to
-  `~/.local/share/fluidsiren/models/`. Select **parakeet** in Settings.
+- **Whisper** (default) — `whisper.cpp`; runs on CPU, CUDA and Vulkan. `.en`
+  models from `tiny.en` to `medium.en` are English-only. **`large-v3-turbo-q5_0`**
+  (574 MB) is the best pick with a GPU: more accurate than `medium.en` and far faster.
+- **Parakeet TDT 0.6B v2** — NVIDIA NeMo transducer via sherpa-onnx; CPU only here
+  (no Vulkan). The best pick without a GPU. ~460 MB int8 model, downloaded on first
+  use to `~/.local/share/fluidsiren/models/`. Select **parakeet** in Settings.
+
+Measured on 80 LibriSpeech clips (2–48 s, real speech, some with silence at
+each end), Ryzen 9 9950X3D (16 cores) + RTX 5090, 2026-12-19:
+
+| Setup | Word errors | Median time per clip |
+|---|---|---|
+| Whisper `medium.en`, CPU | 4.4% | 2.4 s |
+| Whisper `large-v3-turbo-q5_0`, CPU | 3.4% | 3.7 s |
+| Whisper `large-v3-turbo-q5_0`, CUDA | 3.4% | 92 ms |
+| Whisper `large-v3-turbo-q5_0`, Vulkan (RTX 5090) | 3.4% | 65 ms |
+| Whisper `large-v3-turbo-q5_0`, Vulkan (Radeon 610M iGPU) | — | ~9 s |
+| Parakeet, CPU (32 threads) | 3.0% | 259 ms |
+
+CPU inference uses one thread per physical core; adding SMT siblings made
+Whisper over 4x slower. Parakeet runs about 20% faster on 16 threads than 32
+(8 was slightly faster still). A weak iGPU is slower than the CPU: use a CPU
+build with Parakeet there. Shrinking Whisper's 30 s audio window to fit short
+clips (`audio_ctx`) was tried and dropped: 41% word errors on clips under 8 s.
 
 The transcriber is a small pluggable trait (`asr::Transcriber`), so adding a
 provider is straightforward. Build without Parakeet (smaller binary, no

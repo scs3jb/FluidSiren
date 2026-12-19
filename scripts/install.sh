@@ -2,13 +2,16 @@
 # FluidSiren user-local installer — builds and installs to ~/.local (no sudo).
 #
 # Usage:
-#   scripts/install.sh            # CPU build
-#   scripts/install.sh cuda       # Nvidia
-#   scripts/install.sh vulkan     # AMD
+#   scripts/install.sh            # pick the build for this machine (scripts/backend.sh):
+#                                 #   NVIDIA -> cuda, AMD card -> vulkan, else cpu
+#   scripts/install.sh cpu|cuda|vulkan      # force one
+#   scripts/install.sh --build-only [...]   # build and check, don't install
 #   ENABLE_AUTOSTART=1 scripts/install.sh   # also start at login
 set -euo pipefail
 
-features="${1:-}"
+build_only=0
+if [[ "${1:-}" == "--build-only" ]]; then build_only=1; shift; fi
+backend="${1:-auto}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here"
 
@@ -43,11 +46,32 @@ if [[ -z "${LIBCLANG_PATH:-}" ]]; then
     [[ -n "${LIBCLANG_PATH:-}" ]] && echo "==> Using libclang from $LIBCLANG_PATH"
 fi
 
-echo "==> Building release${features:+ (features: $features)} …"
+if [[ "$backend" == auto ]]; then
+    backend="$(bash scripts/backend.sh)"
+fi
+case "$backend" in
+    cpu) features="" ;;
+    cuda)
+        features=cuda
+        # whisper.cpp's CMake needs nvcc; Arch puts it in /opt/cuda/bin.
+        if [[ -z "${CUDACXX:-}" ]] && ! command -v nvcc >/dev/null; then
+            nvcc="$(bash scripts/backend.sh --nvcc)" || { echo "!!  CUDA build needs nvcc" >&2; exit 1; }
+            export CUDACXX="$nvcc"
+        fi ;;
+    vulkan) features=vulkan ;;
+    *) echo "unknown backend '$backend' (use cpu, cuda or vulkan)" >&2; exit 2 ;;
+esac
+
+echo "==> Building release for $backend${features:+ (features: $features)} …"
 if [[ -n "$features" ]]; then
     cargo build --release --features "$features"
 else
     cargo build --release
+fi
+test -x target/release/fluidsiren-overlay
+FLUIDSIREN_BACKEND="$backend" bash scripts/backend.sh --verify target/release/fluidsiren
+if (( build_only )); then
+    exit 0
 fi
 
 bindir="$HOME/.local/bin"
@@ -154,10 +178,15 @@ case ":$PATH:" in
     *) echo "!!  $bindir is not on your PATH — add it to use 'fluidsiren' directly." ;;
 esac
 
+if [[ "$backend" == cpu ]]; then
+    first_model="Parakeet (~460 MB)"
+else
+    first_model="Whisper large-v3-turbo-q5_0 (~574 MB)"
+fi
 cat <<EOF
 
-Done. Run:  fluidsiren
-  • first run downloads the Whisper model (~142 MB)
+Done ($backend build). Run:  fluidsiren
+  • first run downloads the speech model: ${first_model}
   • KDE binds the hotkey from Settings (default F12)
   • optional: Ollama cleans up transcripts when enabled in Settings
     (set up above if it succeeded; otherwise run scripts/setup-ollama.sh --user)

@@ -67,6 +67,12 @@ impl LoadedTranscriber {
     pub fn transcribe(&self, audio: &[f32]) -> Result<String> {
         self.inner.transcribe(audio)
     }
+
+    /// Wrap a stand-in model, for tests that must not load a real one.
+    #[cfg(test)]
+    pub fn from_parts(config: Config, inner: Box<dyn Transcriber>) -> Self {
+        Self { config, inner }
+    }
 }
 
 /// Build the transcriber selected by `config.provider`, downloading its model on
@@ -178,6 +184,37 @@ fn download_percent(received: u64, total: Option<u64>) -> Option<u8> {
     total.map(|total| (received.min(total) * 100 / total) as u8)
 }
 
+/// Threads for CPU inference: one per physical core. Using every logical core
+/// (SMT siblings too) makes inference several times slower; on a 16-core
+/// 9950X3D, 32 threads took 4.4x as long as 16.
+/// Never more than the threads this process may use (CPU affinity, cgroups).
+pub fn cpu_threads() -> usize {
+    let allowed = std::thread::available_parallelism().map_or(4, |n| n.get());
+    physical_cores(std::path::Path::new("/sys/devices/system/cpu"))
+        .map_or(allowed.min(4), |cores| cores.min(allowed))
+}
+
+/// Count distinct (package, core) pairs under a sysfs `cpu` directory.
+fn physical_cores(sysfs_cpu: &Path) -> Option<usize> {
+    let mut cores = std::collections::HashSet::new();
+    for entry in std::fs::read_dir(sysfs_cpu).ok()?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name
+            .strip_prefix("cpu")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        let topology = entry.path().join("topology");
+        let read = |f: &str| std::fs::read_to_string(topology.join(f)).ok();
+        if let (Some(package), Some(core)) = (read("physical_package_id"), read("core_id")) {
+            cores.insert((package.trim().to_string(), core.trim().to_string()));
+        }
+    }
+    (!cores.is_empty()).then_some(cores.len())
+}
+
 /// A loaded whisper model.
 pub struct Whisper {
     state: Mutex<WhisperState>,
@@ -193,8 +230,7 @@ impl Whisper {
         )
         .context("loading whisper model")?;
         let state = ctx.create_state().context("creating whisper state")?;
-        // The CPU backend can slow down sharply when it uses every logical core.
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+        let threads = cpu_threads();
         Ok(Self {
             state: Mutex::new(state),
             language: language.to_string(),
@@ -235,6 +271,21 @@ impl Transcriber for Whisper {
 #[cfg(test)]
 mod tests {
     use super::download_percent;
+
+    #[test]
+    fn physical_cores_skips_smt_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Two cores with two threads each, plus a non-CPU entry.
+        for (cpu, core) in [(0, 0), (1, 1), (2, 0), (3, 1)] {
+            let t = tmp.path().join(format!("cpu{cpu}/topology"));
+            std::fs::create_dir_all(&t).unwrap();
+            std::fs::write(t.join("physical_package_id"), "0\n").unwrap();
+            std::fs::write(t.join("core_id"), format!("{core}\n")).unwrap();
+        }
+        std::fs::create_dir_all(tmp.path().join("cpufreq")).unwrap();
+        assert_eq!(super::physical_cores(tmp.path()), Some(2));
+        assert_eq!(super::physical_cores(&tmp.path().join("missing")), None);
+    }
 
     #[test]
     fn download_percent_is_whole_and_capped() {

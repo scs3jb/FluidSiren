@@ -78,7 +78,7 @@ export component Settings inherits Window {
         Text { text: "Whisper model"; color: #a6adc8; font-size: 13px; }
         // Quick-pick presets; selecting one writes the free-text field below.
         ComboBox {
-            model: ["tiny.en", "base.en", "small.en", "medium.en", "large-v3"];
+            model: ["tiny.en", "base.en", "small.en", "medium.en", "large-v3-turbo-q5_0", "large-v3-turbo", "large-v3"];
             selected(value) => { root.whisper-model = value; }
         }
         LineEdit {

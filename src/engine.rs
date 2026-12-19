@@ -64,6 +64,8 @@ enum Phase {
 pub struct DictationEngine {
     cmd_tx: Sender<Command>,
     phase: Arc<Mutex<Phase>>,
+    /// Signals once the engine thread has stopped and freed the speech model.
+    stopped: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
 }
 
 impl DictationEngine {
@@ -83,6 +85,7 @@ impl DictationEngine {
             Phase::Loading
         }));
         let worker_phase = phase.clone();
+        let (stopped_tx, stopped) = mpsc::channel();
         std::thread::Builder::new()
             .name("dictation-engine".into())
             .spawn(move || {
@@ -93,10 +96,15 @@ impl DictationEngine {
                     cmd_rx,
                     on_event,
                     worker_phase,
-                )
+                );
+                let _ = stopped_tx.send(());
             })
             .expect("spawn engine thread");
-        Self { cmd_tx, phase }
+        Self {
+            cmd_tx,
+            phase,
+            stopped: Arc::new(Mutex::new(Some(stopped))),
+        }
     }
 
     /// Begin capturing from the default microphone.
@@ -137,8 +145,16 @@ impl DictationEngine {
         rx.recv().unwrap_or_default()
     }
 
+    /// Stop the engine and wait until its thread has freed the speech model.
+    /// The process may exit right after this; a GPU model freed during exit
+    /// can crash the driver.
+    /// Waits at most a few seconds, so a stalled model download can't hang Quit.
     pub fn shutdown(&self) {
         let _ = self.cmd_tx.send(Command::Shutdown);
+        let stopped = self.stopped.lock().unwrap().take();
+        if let Some(stopped) = stopped {
+            let _ = stopped.recv_timeout(std::time::Duration::from_secs(5));
+        }
     }
 
     fn control(&self, control: Control) {
@@ -355,6 +371,7 @@ mod tests {
         let clip = std::env::var_os("FLUIDSIREN_RELOAD_TEST_WAV").unwrap();
         let audio = crate::audio::load_wav(std::path::Path::new(&clip)).unwrap();
         let mut config = Config {
+            provider: "whisper".into(),
             whisper_model: "tiny.en".into(),
             ..Config::default()
         };
@@ -388,11 +405,45 @@ mod tests {
         engine.shutdown();
     }
 
+    /// A model that takes a while to free, as GPU models do.
+    struct SlowToFree(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::asr::Transcriber for SlowToFree {
+        fn transcribe(&self, _: &[f32]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    impl Drop for SlowToFree {
+        fn drop(&mut self) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The process exits right after `shutdown()`. If the model is still being
+    /// freed then, the Vulkan driver can crash (SIGSEGV in whisper_free_state).
+    #[test]
+    fn shutdown_waits_until_the_model_is_freed() {
+        let freed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let model =
+            LoadedTranscriber::from_parts(Config::default(), Box::new(SlowToFree(freed.clone())));
+        let engine = DictationEngine::spawn(
+            Arc::new(Mutex::new(Config::default())),
+            Some(model),
+            Box::new(|_| {}),
+            false,
+        );
+        engine.shutdown();
+        assert!(freed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[test]
     fn controls_during_processing_do_not_queue_a_recording() {
         let (cmd_tx, rx) = mpsc::channel();
         let engine = DictationEngine {
             cmd_tx,
+            stopped: Arc::default(),
             phase: Arc::new(Mutex::new(Phase::Idle)),
         };
 
@@ -417,6 +468,7 @@ mod tests {
         let (cmd_tx, rx) = mpsc::channel();
         let engine = DictationEngine {
             cmd_tx,
+            stopped: Arc::default(),
             phase: Arc::new(Mutex::new(Phase::Loading)),
         };
 

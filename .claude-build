@@ -1,6 +1,7 @@
 # Build/install manifest for /jb:build-install
-BUILD=cargo build --release
-VERIFY=test -x target/release/fluidsiren && test -x target/release/fluidsiren-overlay
+# scripts/backend.sh picks the build: NVIDIA -> cuda, AMD card -> vulkan, else cpu.
+BUILD=bash scripts/install.sh --build-only
+VERIFY=test -x target/release/fluidsiren-overlay && bash scripts/backend.sh --verify target/release/fluidsiren
 INSTALL=bash scripts/install.sh
 RUNNING_CHECK=pgrep -x fluidsiren
 VERSION_FILE=Cargo.toml
