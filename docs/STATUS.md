@@ -17,9 +17,18 @@
 - [x] A cut-short Parakeet extract looked like a ready model and aborted every
       launch: extract to a staging folder, then move (`src/parakeet.rs`).
 
+## Open
+
+- [ ] Old app (pid 3081373, CPU build from 2026-12-14) segfaulted at 2026-12-19
+      23:35:40 in `dlopen` while opening the mic (`snd_pcm_open` -> PipeWire).
+      No system package changed under it (pacman.log). Suspect, unproven:
+      `scripts/install.sh:92` rewrites `~/.local/lib/fluidsiren/*.so` in place
+      with `cp -f` while the app has them loaded (installs at 02:42 and 02:45).
+      Core dump kept: `coredumpctl info 3081373`.
+
 ## Not verified
 
-- Real hotkey dictation with the new build (needs an app restart and a keypress).
+- Real hotkey dictation with the new build (pid 585020, CUDA, started 23:35:40).
 - Tray Quit with the crash fix (proven only in `--file` mode on the Nvidia card).
 - Vulkan on a real AMD card. The Radeon 610M iGPU took 9 s per clip, slower than CPU.
 - Thread count on radd-surfer (different CPU).
