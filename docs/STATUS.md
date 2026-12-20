@@ -36,12 +36,12 @@
 
 ## Not verified
 
-- Parakeet on Intel Xe (radd-surfer was offline on 2026-12-20).
+- Parakeet on Intel Xe (the Intel laptop was offline on 2026-12-20).
 - Parakeet in the tray app with a real hotkey and mic (only `--file` mode and
   tests ran). Jacob's config says `provider = "whisper"`, so he must pick
   parakeet in Settings first.
-- Full installer run on poco-pc (only the Vulkan library build was run there).
+- Full installer run on the AMD laptop (only the Vulkan library build was run there).
 
 - Tray Quit with the crash fix (proven only in `--file` mode on the Nvidia card).
 - Vulkan on a real AMD card. The Radeon 610M iGPU took 9 s per clip, slower than CPU.
-- Thread count on radd-surfer (different CPU).
+- Thread count on the Intel laptop (different CPU).
