@@ -49,7 +49,7 @@ What I will not build:
 
 - **M1.** Which languages do you dictate in? Parakeet v3 covers 25 European languages (English, German, French, Spanish, Italian, Dutch, Polish and more); any other language means Whisper or Qwen3-ASR.
 Default: English plus European languages, so Parakeet v3.
-**Answer:**
+**Answer:** English mostly; Spanish would be good. (Jacob, 2026-12-20, in chat)
 
 | Build | Runs on | Model |
 |---|---|---|
@@ -59,7 +59,7 @@ Default: English plus European languages, so Parakeet v3.
 
 - **M2.** Build the plan in the table above and the lists before it?
 Default: yes.
-**Answer:**
+**Answer:** Yes. (Jacob, 2026-12-20, in chat)
 
 ## Testing
 
@@ -71,4 +71,4 @@ Default: yes.
 
 - **M3.** Which machine is the AMD laptop, and may I ssh to it to run the 80-clip test in `--file` mode (no mic, no window, no typing)?
 Default: you name it, I test over ssh.
-**Answer:**
+**Answer:** poco-pc, for example, but it is offline. The AMD machines are Ryzen. (Jacob, 2026-12-20, in chat)
