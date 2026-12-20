@@ -15,6 +15,19 @@
 
 pub const APP_ID: &str = "dev.altic.FluidSiren";
 
+/// Path to run this same program again (Settings window, timing children).
+/// `/proc/self/exe` works after an install renamed a new binary over ours;
+/// `current_exe()` then names "<path> (deleted)", which does not exist, and
+/// Settings would not open.
+pub fn self_exe() -> std::path::PathBuf {
+    let proc = std::path::PathBuf::from("/proc/self/exe");
+    if proc.exists() {
+        proc
+    } else {
+        std::env::current_exe().unwrap_or(proc)
+    }
+}
+
 /// Re-exec into our own systemd scope unless we're already in one. No-op without
 /// systemd / on the re-exec'd child (loop-guarded) / when already correct.
 pub fn reexec_in_own_scope_if_needed(forwarded_args: &[String]) {
@@ -57,4 +70,42 @@ pub fn reexec_in_own_scope_if_needed(forwarded_args: &[String]) {
          may attach to the launching app's id — install systemd-run, or launch via \
          the installed FluidSiren .desktop entry."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::self_exe;
+
+    /// Reported 2026-12-20: Settings did not open after an install replaced the
+    /// running binary. A copy of this test binary replaces its own file the way
+    /// scripts/replace-files.sh does, then starts itself again.
+    #[test]
+    fn starts_itself_after_its_file_is_replaced() {
+        if std::env::var_os("FLUIDSIREN_SELF_EXE_PROBE").is_some() {
+            let bin = std::env::current_exe().unwrap();
+            let new = bin.with_extension("new");
+            std::fs::copy(&bin, &new).unwrap();
+            std::fs::rename(&new, &bin).unwrap();
+            let old_way = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--list")
+                .output();
+            assert!(old_way.is_err(), "current_exe() should fail here");
+            let out = std::process::Command::new(self_exe()).arg("--list").output().unwrap();
+            assert!(out.status.success());
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("fluidsiren-test");
+        std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        let out = std::process::Command::new(&copy)
+            .args(["--exact", "scope::tests::starts_itself_after_its_file_is_replaced"])
+            .env("FLUIDSIREN_SELF_EXE_PROBE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }

@@ -145,15 +145,9 @@ impl ksni::Tray for FluidTray {
                     // Launch the settings UI as a separate process: winit/Wayland
                     // can't map a window shown after this loop started, but a fresh
                     // process shows its window before its own loop, so it maps.
-                    match std::env::current_exe() {
-                        Ok(exe) => {
-                            if let Err(e) =
-                                std::process::Command::new(exe).arg("--settings").spawn()
-                            {
-                                tracing::error!("[tray] could not launch settings: {e}");
-                            }
-                        }
-                        Err(e) => tracing::error!("[tray] current_exe failed: {e}"),
+                    let exe = crate::scope::self_exe();
+                    if let Err(e) = std::process::Command::new(exe).arg("--settings").spawn() {
+                        tracing::error!("[tray] could not launch settings: {e}");
                     }
                 }),
                 ..Default::default()

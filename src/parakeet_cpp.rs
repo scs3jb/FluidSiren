@@ -237,7 +237,10 @@ fn pick_kind(cfg: &Config, model: &Path) -> Result<Kind> {
         fmt_ms(cpu_ms),
         kind.name()
     );
-    let _ = std::fs::write(&file, format!("{key}\t{}\n", kind.name()));
+    // Store only a real measurement; if both failed, time again next start.
+    if gpu_ms.is_some() || cpu_ms.is_some() {
+        let _ = std::fs::write(&file, format!("{key}\t{}\n", kind.name()));
+    }
     Ok(kind)
 }
 
@@ -278,8 +281,7 @@ fn read_choice(file: &Path, key: &str) -> Option<Kind> {
 /// Run `fluidsiren --time-parakeet <kind> <model>` and read its median time.
 /// A child process, so a GPU driver crash cannot take the app down.
 fn time_in_child(kind: Kind, model: &Path) -> Option<f64> {
-    let exe = std::env::current_exe().ok()?;
-    let mut child = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(crate::scope::self_exe())
         .arg("--time-parakeet")
         .arg(kind.name())
         .arg(model)
