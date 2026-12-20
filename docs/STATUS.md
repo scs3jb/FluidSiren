@@ -19,6 +19,10 @@
 
 ## Open
 
+- [ ] Faster, multilingual speech model on Vulkan (AMD, Intel Xe), CUDA and CPU.
+      Plan: Parakeet v3 via parakeet.cpp. Waiting on answers M1-M3 in
+      `docs/reviews/2026-12-20-speech-model.md`.
+
 - [x] Old app (pid 3081373, CPU build from 2026-12-14) segfaulted at 2026-12-19
       23:35:40 in `dlopen` while opening the mic. No system package changed under
       it (pacman.log). Cause unproven. Main suspect fixed: `install.sh` rewrote
