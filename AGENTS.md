@@ -7,7 +7,8 @@ below were expensive to learn and are easy to reintroduce.
 
 ## What it is
 
-Press a hotkey → record from the mic → transcribe with Whisper (`whisper.cpp`) →
+Press a hotkey → record from the mic → transcribe with Parakeet v3
+(`parakeet.cpp`, default) or Whisper (`whisper.cpp`) →
 optionally clean up with a local LLM (Ollama) → type the text into the focused
 window via `ydotool`. A KDE tray icon, a settings window, and a bottom-center
 recording overlay round it out. Everything runs locally.
@@ -21,7 +22,9 @@ src/
                  capture→transcribe→enhance→inject pipeline; Clone+Send handle
   audio.rs       cpal capture + resample to 16 kHz mono; --file/--seconds helpers
   asr.rs         Transcriber trait + Whisper provider (whisper-rs) + load_transcriber factory
-  parakeet.rs    Parakeet TDT (NeMo) provider via sherpa-onnx (feature "parakeet", English)
+  parakeet_cpp.rs Parakeet v3 (default) via parakeet.cpp, dlopen'd from a GPU or CPU
+                 libparakeet.so (scripts/build-parakeet.sh); times GPU vs CPU once
+  parakeet.rs    older Parakeet v2 via sherpa-onnx (feature "parakeet"); fallback only
   enhance.rs     Ollama cleanup pass (graceful fallback if absent)
   inject.rs      clipboard delivery, Hyprland paste / KDE typing, and isolated tests
   hotkey.rs      global hotkey: portal (ashpd) self-bind + evdev fallback; live re-bind
@@ -142,7 +145,12 @@ this is the primary dev/test target.
 - All app state under XDG dirs keyed `dev/altic/fluidsiren`. App id everywhere is
   `dev.altic.FluidSiren`.
 - Adding an ASR model = a new provider behind the engine's transcribe step; keep
-  Whisper as the always-available default.
+  Whisper as the always-available fallback.
+- parakeet.cpp: each `libparakeet.so` copy statically links its own ggml with
+  hidden symbols, so it can load next to whisper.cpp's ggml and next to the
+  other copy. Keep `--exclude-libs,ALL` in `scripts/build-parakeet.sh`. Call
+  `pk::shutdown_backend` only after the last model of a copy is freed, and
+  never `dlclose` the library (GPU drivers keep threads in it).
 - After a change: `cargo build --release` clean (no warnings), run the relevant
   automated tests, and verify window/hotkey changes in an isolated session where
   possible. Flag anything that needs a human (real keypress, visual overlay)

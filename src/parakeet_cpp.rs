@@ -16,6 +16,10 @@ use std::sync::Mutex;
 
 const HF_BASE: &str = "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main";
 const LIB_NAME: &str = "libparakeet.so";
+/// Live models per library copy ([gpu, cpu]). Each copy has one shared GPU
+/// backend, which may be shut down only after its last model is freed.
+static LIVE: Mutex<[usize; 2]> = Mutex::new([0, 0]);
+
 /// File, under the data folder, that holds the measured GPU-or-CPU choice.
 const CHOICE_FILE: &str = "parakeet-device.txt";
 
@@ -125,6 +129,7 @@ impl ParakeetCpp {
             let err = unsafe { CStr::from_ptr((lib.load_error)()) };
             bail!("loading {}: {}", model.display(), err.to_string_lossy());
         }
+        LIVE.lock().unwrap()[kind as usize] += 1;
         let p = Self {
             lib,
             ctx: Mutex::new(ctx),
@@ -158,11 +163,17 @@ impl Transcriber for ParakeetCpp {
 impl Drop for ParakeetCpp {
     fn drop(&mut self) {
         let ctx = *self.ctx.get_mut().unwrap();
-        // SAFETY: ctx came from load and is freed once; then the shared backend.
+        let mut live = LIVE.lock().unwrap();
+        live[self.kind as usize] -= 1;
+        // SAFETY: ctx came from load and is freed once. The shared backend goes
+        // only with the last model of this copy (a reload loads the new model
+        // before it drops the old one).
         unsafe {
             (self.lib.free)(ctx);
-            if let Some(shutdown) = self.lib.shutdown {
-                shutdown();
+            if live[self.kind as usize] == 0 {
+                if let Some(shutdown) = self.lib.shutdown {
+                    shutdown();
+                }
             }
         }
     }
@@ -170,8 +181,8 @@ impl Drop for ParakeetCpp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Gpu,
-    Cpu,
+    Gpu = 0,
+    Cpu = 1,
 }
 
 impl Kind {
@@ -409,5 +420,48 @@ mod tests {
             println!("{}: {text}", kind.name());
             assert!(text.split_whitespace().count() >= 3, "{kind:?}: {text:?}");
         }
+    }
+
+    /// A Settings change loads the new model before it drops the old one, in
+    /// the same library copy. The new model must keep working after that, and
+    /// after a later reload. Also needs FLUIDSIREN_PARAKEET_TEST_MODEL2.
+    #[test]
+    #[ignore = "needs built parakeet libraries, two models and a speech clip"]
+    fn reload_keeps_the_new_model_working() {
+        let env = |k: &str| PathBuf::from(std::env::var_os(k).unwrap());
+        let (m1, m2) = (env("FLUIDSIREN_PARAKEET_TEST_MODEL"), env("FLUIDSIREN_PARAKEET_TEST_MODEL2"));
+        let audio = crate::audio::load_wav(&env("FLUIDSIREN_PARAKEET_TEST_WAV")).unwrap();
+        for kind in [Kind::Gpu, Kind::Cpu] {
+            let mut current = ParakeetCpp::open(kind, &m1).unwrap();
+            for model in [&m2, &m1, &m2] {
+                let next = ParakeetCpp::open(kind, model).unwrap();
+                current = next; // the old one drops here, after the new one loaded
+                let text = current.transcribe(&audio).unwrap();
+                println!("{} {}: {text}", kind.name(), model.display());
+                assert!(text.split_whitespace().count() >= 3, "{kind:?}: {text:?}");
+            }
+            drop(current);
+            // Everything freed; a fresh load must still work.
+            let again = ParakeetCpp::open(kind, &m1).unwrap();
+            assert!(again.transcribe(&audio).unwrap().split_whitespace().count() >= 3);
+        }
+    }
+
+    /// Whisper (its own ggml, linked in) and Parakeet (hidden ggml) on the GPU
+    /// in one process: Whisper, then Parakeet, then Whisper again. Also needs
+    /// FLUIDSIREN_WHISPER_TEST_MODEL (a ggml .bin).
+    #[test]
+    #[ignore = "needs built parakeet libraries, Whisper and Parakeet models and a speech clip"]
+    fn whisper_and_parakeet_share_a_process() {
+        let env = |k: &str| PathBuf::from(std::env::var_os(k).unwrap());
+        let audio = crate::audio::load_wav(&env("FLUIDSIREN_PARAKEET_TEST_WAV")).unwrap();
+        let words = |t: String| t.split_whitespace().count();
+        let whisper = crate::asr::Whisper::load(&env("FLUIDSIREN_WHISPER_TEST_MODEL"), "en").unwrap();
+        assert!(words(whisper.transcribe(&audio).unwrap()) >= 3);
+        let parakeet = ParakeetCpp::open(Kind::Gpu, &env("FLUIDSIREN_PARAKEET_TEST_MODEL")).unwrap();
+        assert!(words(parakeet.transcribe(&audio).unwrap()) >= 3);
+        assert!(words(whisper.transcribe(&audio).unwrap()) >= 3);
+        drop(parakeet);
+        assert!(words(whisper.transcribe(&audio).unwrap()) >= 3);
     }
 }

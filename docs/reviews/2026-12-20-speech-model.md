@@ -72,3 +72,45 @@ Default: yes.
 - **M3.** Which machine is the AMD laptop, and may I ssh to it to run the 80-clip test in `--file` mode (no mic, no window, no typing)?
 Default: you name it, I test over ssh.
 **Answer:** poco-pc, for example, but it is offline. The AMD machines are Ryzen. (Jacob, 2026-12-20, in chat)
+
+## Results (2026-12-20)
+
+Built as planned. Parakeet v3 through parakeet.cpp is now the default on every build. The code is in `src/parakeet_cpp.rs` and `scripts/build-parakeet.sh`, and the numbers are in [README "Speech models"](../../README.md#speech-models).
+
+```mermaid
+flowchart LR
+  A[first start] --> T[time GPU copy and CPU copy<br/>in child processes]
+  T -->|GPU faster| G[gpu/libparakeet.so<br/>CUDA or Vulkan]
+  T -->|CPU faster or GPU failed| C[cpu/libparakeet.so]
+  G -. load fails .-> C
+  C -. load fails .-> S[sherpa-onnx v2, then Whisper]
+```
+
+| Machine | Device | English errors | Spanish errors | Time per clip (en / es) |
+|---|---|---|---|---|
+| galactus-linux | RTX 5090, CUDA | 1.4% | 3.2% | 19 / 22 ms |
+| poco-pc | Radeon 890M, Vulkan | 1.4% | 3.2% | 137 / 187 ms |
+| poco-pc | CPU (HX 370) | 1.4% | 3.2% | 316 / 526 ms |
+| galactus-linux | CPU (9950X3D) | 1.4% | 3.2% | 165 / 279 ms |
+| galactus-linux | Radeon 610M, Vulkan | 1.4% | 3.2% | 501 / 784 ms (slower than CPU, so the app picks CPU) |
+| galactus-linux | Whisper turbo, CUDA, language set | 1.4% | 2.8% | (≈4× slower than Parakeet) |
+| galactus-linux | Parakeet v2 (English only), CPU | 1.1% | — | 196 ms |
+
+Clips: 80 LibriSpeech test-clean (English), 80 FLEURS (Spanish).
+
+What I checked:
+- In the app's `--file` mode on both machines: poco-pc timed GPU 125 ms against CPU 338 ms and chose the GPU.
+- On this desktop, the CUDA app and the CUDA parakeet copy from an installed-style folder ran at 23 ms per clip.
+- Tests with real speech (skipped by default; they need models):
+  - GPU and CPU copies in one process.
+  - Model switches (v3 → v2 → v3 → v2).
+  - Whisper and Parakeet sharing the RTX 5090.
+- The poco-pc build needs no `sudo`: the script fetches the Vulkan and SPIR-V headers itself.
+
+To switch: your config says `provider = "whisper"`, so pick **parakeet** in Settings. The first start downloads 940 MB and times GPU against CPU (about 15 s).
+
+Not right yet:
+- Intel Xe: untested. radd-surfer was offline.
+- The tray app with a real hotkey and mic: untested. Only `--file` mode and the tests ran.
+- NVIDIA's Vulkan driver sometimes segfaults while a process exits, after all work is done. This happened in 4 of about 30 runs. NVIDIA machines use the CUDA copy, which did not crash. The 890M had 0 crashes in 10 runs.
+- Spanish: Whisper turbo with the language set to Spanish makes fewer errors (2.8% against 3.2%) but is slower.

@@ -7,8 +7,8 @@
 # Output: <out-dir>/libparakeet.so (default target/parakeet/<gpu|cpu>/). ggml
 # is linked in statically and its symbols are hidden, so the GPU and the CPU
 # copy can both be loaded in one process, next to whisper.cpp's own ggml.
-# Vulkan needs glslc, the Vulkan headers and SPIR-V headers; the SPIR-V headers
-# are fetched into the build folder when the system has none.
+# Vulkan needs glslc and the Vulkan loader (libvulkan.so). The Vulkan and
+# SPIR-V headers are fetched into the build folder when the system has none.
 set -euo pipefail
 
 backend="${1:?usage: build-parakeet.sh cpu|vulkan|cuda [out-dir]}"
@@ -22,6 +22,7 @@ repo=https://github.com/mudler/parakeet.cpp
 commit=01abde80dd018570f7590bf59fcb46a495e8c0c2
 spirv_repo=https://github.com/KhronosGroup/SPIRV-Headers
 spirv_tag=vulkan-sdk-1.4.363.0
+vkh_repo=https://github.com/KhronosGroup/Vulkan-Headers
 
 work="$here/target/parakeet-build"
 src="$work/src"
@@ -53,6 +54,15 @@ case "$backend" in
     cpu) ;;
     vulkan)
         flags+=(-DPARAKEET_GGML_VULKAN=ON)
+        if [[ ! -f /usr/include/vulkan/vulkan.h ]]; then
+            vkh="$work/vulkan-headers"
+            if [[ ! -f "$vkh/include/vulkan/vulkan.h" ]]; then
+                rm -rf "$vkh"
+                git clone -q --depth 1 --branch "$spirv_tag" "$vkh_repo" "$vkh"
+            fi
+            flags+=("-DVulkan_INCLUDE_DIR=$vkh/include")
+            cxxflags="-I$vkh/include"
+        fi
         if [[ ! -f /usr/include/spirv/unified1/spirv.hpp ]]; then
             spirv="$work/spirv-headers"
             if [[ ! -f "$spirv/include/spirv/unified1/spirv.hpp" ]]; then
@@ -67,7 +77,7 @@ add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)
 set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "$spirv/include")
 EOF
-            cxxflags="-I$spirv/include"
+            cxxflags="$cxxflags -I$spirv/include"
         fi ;;
     cuda)
         nvcc="${CUDACXX:-$(command -v nvcc || bash "$here/scripts/backend.sh" --nvcc)}"

@@ -17,7 +17,7 @@
 # app times it against the CPU copy on first start and keeps the faster
 # (Radeon 890M: 125 ms GPU, 338 ms CPU; Radeon 610M: slower than CPU).
 #   NVIDIA card with CUDA toolkit -> cuda
-#   any GPU and Vulkan build tools -> vulkan
+#   any GPU, glslc and libvulkan.so -> vulkan
 #   else                           -> none (CPU copy only)
 # FLUIDSIREN_BACKEND=cpu|cuda|vulkan skips detection.
 # FLUIDSIREN_SYSFS and FLUIDSIREN_TOOLS (a PATH) exist for scripts/test-backend.sh.
@@ -40,6 +40,18 @@ cuda_nvcc() {
 have_cuda_toolkit() { cuda_nvcc >/dev/null; }
 have_vulkan_toolkit() {
     command -v glslc >/dev/null 2>&1 && [[ -f "${FLUIDSIREN_VULKAN_H:-/usr/include/vulkan/vulkan.h}" ]]
+}
+
+# Enough to build parakeet.cpp for Vulkan: glslc and the loader to link
+# against. build-parakeet.sh fetches the headers it lacks.
+have_vulkan_loader() {
+    command -v glslc >/dev/null 2>&1 || return 1
+    [[ -n "${FLUIDSIREN_TOOLS:-}" ]] && return 0   # under test: glslc is enough
+    local l
+    for l in /usr/lib/libvulkan.so /usr/lib64/libvulkan.so /usr/lib/x86_64-linux-gnu/libvulkan.so; do
+        [[ -e "$l" ]] && return 0
+    done
+    return 1
 }
 
 detect() {
@@ -78,7 +90,7 @@ detect_parakeet() {
         [[ "$vendor" == 0x10de ]] && nvidia=1
     done
     if (( nvidia )) && have_cuda_toolkit; then echo cuda
-    elif (( gpu )) && have_vulkan_toolkit; then echo vulkan
+    elif (( gpu )) && have_vulkan_loader; then echo vulkan
     else echo none
     fi
 }

@@ -19,8 +19,10 @@
 
 ## Open
 
-- [ ] Faster, multilingual speech model on Vulkan (AMD, Intel Xe), CUDA and CPU.
-      Plan: Parakeet v3 via parakeet.cpp. Waiting on answers M1-M3 in
+- [x] Faster, multilingual speech model on Vulkan (AMD, Intel Xe), CUDA and CPU
+      (2026-12-20). Parakeet v3 via parakeet.cpp is the default: CUDA 19 ms,
+      Radeon 890M 137 ms, CPU 165-316 ms per clip; English 1.4%, Spanish 3.2%
+      word errors. Results: README "Speech models"; review:
       `docs/reviews/2026-12-20-speech-model.md`.
 
 - [x] Old app (pid 3081373, CPU build from 2026-12-14) segfaulted at 2026-12-19
@@ -33,6 +35,12 @@
       Core dump kept: `coredumpctl info 3081373`.
 
 ## Not verified
+
+- Parakeet on Intel Xe (radd-surfer was offline on 2026-12-20).
+- Parakeet in the tray app with a real hotkey and mic (only `--file` mode and
+  tests ran). Jacob's config says `provider = "whisper"`, so he must pick
+  parakeet in Settings first.
+- Full installer run on poco-pc (only the Vulkan library build was run there).
 
 - Tray Quit with the crash fix (proven only in `--file` mode on the Nvidia card).
 - Vulkan on a real AMD card. The Radeon 610M iGPU took 9 s per clip, slower than CPU.
