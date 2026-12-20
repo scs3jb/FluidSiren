@@ -1,6 +1,6 @@
-//! Speech-to-text providers. Whisper (whisper.cpp) is the always-available
-//! default; Parakeet (NVIDIA NeMo transducer via sherpa-onnx) is an optional
-//! provider selected by `config.provider`.
+//! Speech-to-text providers, chosen by `config.provider`. Parakeet runs through
+//! parakeet.cpp (GPU or CPU; see `parakeet_cpp`). Whisper (whisper.cpp) is
+//! always built in, and is the fallback when Parakeet cannot load.
 
 use crate::config::Config;
 use anyhow::{anyhow, Context, Result};
@@ -47,10 +47,14 @@ impl LoadedTranscriber {
     /// Load the model `config` selects if it differs from the current one.
     /// Returns whether a reload was attempted; on failure the previous model stays.
     pub async fn reload_if_changed(&mut self, config: &Config, progress: Progress<'_>) -> bool {
-        let changed = self.config.provider != config.provider
-            || (config.provider != "parakeet"
-                && (self.config.whisper_model != config.whisper_model
-                    || self.config.language != config.language));
+        let (old, new) = (&self.config, config);
+        let changed = old.provider != new.provider
+            || if new.provider == "parakeet" {
+                old.parakeet_model != new.parakeet_model
+                    || old.parakeet_device != new.parakeet_device
+            } else {
+                old.whisper_model != new.whisper_model || old.language != new.language
+            };
         if changed {
             match Self::load(config, progress).await {
                 Ok(replacement) => *self = replacement,
@@ -76,34 +80,32 @@ impl LoadedTranscriber {
 }
 
 /// Build the transcriber selected by `config.provider`, downloading its model on
-/// first use. Falls back to Whisper for an unknown provider.
+/// first use. If Parakeet cannot load, falls back to the older sherpa-onnx
+/// Parakeet (when built in), then to Whisper.
 async fn load_transcriber(cfg: &Config, progress: Progress<'_>) -> Result<Box<dyn Transcriber>> {
-    match cfg.provider.as_str() {
-        "parakeet" => {
-            #[cfg(feature = "parakeet")]
-            {
-                Ok(Box::new(crate::parakeet::Parakeet::load(cfg, progress).await?))
-            }
-            #[cfg(not(feature = "parakeet"))]
-            {
-                let _ = progress;
-                Err(anyhow!(
-                    "Parakeet support not built in (rebuild with --features parakeet)"
-                ))
-            }
+    if cfg.provider == "parakeet" {
+        match crate::parakeet_cpp::ParakeetCpp::load(cfg, progress).await {
+            Ok(p) => return Ok(Box::new(p)),
+            Err(e) => tracing::warn!("Parakeet (parakeet.cpp) failed to load: {e:#}"),
         }
-        other => {
-            if other != "whisper" {
-                tracing::warn!("unknown provider '{other}', using whisper");
+        #[cfg(feature = "parakeet")]
+        match crate::parakeet::Parakeet::load(cfg, progress).await {
+            Ok(p) => {
+                tracing::warn!("using the older English-only Parakeet (sherpa-onnx)");
+                return Ok(Box::new(p));
             }
-            let path = ensure_whisper_model(cfg, progress).await?;
-            println!("Loading whisper model '{}'...", cfg.whisper_model);
-            progress(ModelStatus::Loading {
-                model: cfg.whisper_model.clone(),
-            });
-            Ok(Box::new(Whisper::load(&path, &cfg.language)?))
+            Err(e) => tracing::warn!("sherpa-onnx Parakeet failed to load: {e:#}"),
         }
+        tracing::warn!("falling back to Whisper");
+    } else if cfg.provider != "whisper" {
+        tracing::warn!("unknown provider '{}', using whisper", cfg.provider);
     }
+    let path = ensure_whisper_model(cfg, progress).await?;
+    println!("Loading whisper model '{}'...", cfg.whisper_model);
+    progress(ModelStatus::Loading {
+        model: cfg.whisper_model.clone(),
+    });
+    Ok(Box::new(Whisper::load(&path, &cfg.language)?))
 }
 
 /// Ensure the configured ggml whisper model exists locally, downloading if needed.

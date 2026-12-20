@@ -8,8 +8,14 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// ASR provider: "whisper" | "parakeet".
+    /// ASR provider: "parakeet" (parakeet.cpp) | "whisper".
     pub provider: String,
+    /// Parakeet GGUF model name, from huggingface.co/mudler/parakeet-cpp-gguf.
+    /// v3 covers 25 European languages; "tdt-0.6b-v2-q8_0" is English only.
+    pub parakeet_model: String,
+    /// Where Parakeet runs: "auto" (time GPU and CPU once, keep the faster),
+    /// "gpu" or "cpu".
+    pub parakeet_device: String,
     /// Whisper ggml model name (resolved against the whisper.cpp HF repo).
     pub whisper_model: String,
     /// Language hint for whisper ("en", "auto", ...).
@@ -32,24 +38,26 @@ pub struct Config {
     pub hotkey_key: String,
 }
 
-/// Default speech model for this build: Whisper turbo on a GPU build, Parakeet
-/// on a CPU build (faster and more accurate there; see README "Speech models").
-fn default_model() -> (&'static str, &'static str) {
+/// Default Parakeet model: multilingual v3 (see README "Speech models").
+pub const DEFAULT_PARAKEET_MODEL: &str = "tdt-0.6b-v3-q8_0";
+
+/// Whisper model used when Whisper is picked: turbo on a GPU build, else a
+/// small one that the CPU runs quickly.
+fn default_whisper_model() -> &'static str {
     if cfg!(any(feature = "cuda", feature = "vulkan")) {
-        ("whisper", "large-v3-turbo-q5_0")
-    } else if cfg!(feature = "parakeet") {
-        ("parakeet", "large-v3-turbo-q5_0")
+        "large-v3-turbo-q5_0"
     } else {
-        ("whisper", "base.en")
+        "base.en"
     }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let (provider, whisper_model) = default_model();
         Self {
-            provider: provider.to_string(),
-            whisper_model: whisper_model.to_string(),
+            provider: "parakeet".to_string(),
+            parakeet_model: DEFAULT_PARAKEET_MODEL.to_string(),
+            parakeet_device: "auto".to_string(),
+            whisper_model: default_whisper_model().to_string(),
             language: "en".to_string(),
             enhance: false,
             ollama_model: "llama3.2:3b".to_string(),
@@ -119,21 +127,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_model_matches_the_build() {
+    fn default_is_parakeet_v3_on_every_build() {
         let cfg = Config::default();
-        if cfg!(any(feature = "cuda", feature = "vulkan")) {
-            assert_eq!(
-                (cfg.provider.as_str(), cfg.whisper_model.as_str()),
-                ("whisper", "large-v3-turbo-q5_0")
-            );
-        } else if cfg!(feature = "parakeet") {
-            assert_eq!(cfg.provider, "parakeet");
+        assert_eq!(
+            (cfg.provider.as_str(), cfg.parakeet_model.as_str(), cfg.parakeet_device.as_str()),
+            ("parakeet", "tdt-0.6b-v3-q8_0", "auto")
+        );
+        let whisper = if cfg!(any(feature = "cuda", feature = "vulkan")) {
+            "large-v3-turbo-q5_0"
         } else {
-            assert_eq!(
-                (cfg.provider.as_str(), cfg.whisper_model.as_str()),
-                ("whisper", "base.en")
-            );
-        }
+            "base.en"
+        };
+        assert_eq!(cfg.whisper_model, whisper);
     }
 
     #[test]

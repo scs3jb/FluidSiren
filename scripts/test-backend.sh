@@ -34,7 +34,7 @@ expect() {
     done
     local got
     got="$(FLUIDSIREN_SYSFS="$sys" FLUIDSIREN_TOOLS="$bin" FLUIDSIREN_VULKAN_H="$hdr" \
-        bash "$here/backend.sh" 2>/dev/null)"
+        bash "$here/backend.sh" ${MODE:-} 2>/dev/null)"
     if [[ "$got" == "$want" ]]; then
         echo "ok   $name -> $got"
     else
@@ -58,6 +58,15 @@ expect cpu    amd-igpu-only              both   "$amd_igpu"
 expect cuda   nvidia-and-amd-igpu        both   "$amd_igpu" "$nvidia"
 expect cpu    intel-only                 both   "$intel"
 expect cpu    nvidia-audio-not-a-gpu     both   "$nvidia_audio"
+
+# Parakeet's GPU copy: any GPU with build tools, built-in GPUs included.
+MODE=--parakeet expect cuda   pk-nvidia-with-cuda    both   "$nvidia"
+MODE=--parakeet expect vulkan pk-nvidia-no-cuda      vulkan "$nvidia"
+MODE=--parakeet expect vulkan pk-amd-igpu            both   "$amd_igpu"
+MODE=--parakeet expect vulkan pk-intel-only          vulkan "$intel"
+MODE=--parakeet expect none   pk-intel-no-tools      none   "$intel"
+MODE=--parakeet expect none   pk-no-gpu              both   "$nvidia_audio"
+MODE=--parakeet expect cuda   pk-nvidia-and-igpu     both   "$amd_igpu" "$nvidia"
 expect cpu    no-gpu                     both
 
 # Forcing a backend skips detection.

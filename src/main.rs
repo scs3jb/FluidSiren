@@ -17,6 +17,7 @@ mod ollama;
 mod overlay;
 #[cfg(feature = "parakeet")]
 mod parakeet;
+mod parakeet_cpp;
 mod scope;
 mod ui;
 
@@ -50,6 +51,14 @@ fn main() -> Result<()> {
     // (a terminal inside another app's scope would otherwise be hijacked). This
     // may re-exec the process; do it before any heavy work like model loading.
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Child process used by parakeet_cpp to time GPU against CPU.
+    if args.first().map(String::as_str) == Some("--time-parakeet") {
+        let (Some(kind), Some(model)) = (args.get(1), args.get(2)) else {
+            return Err(anyhow!("usage: fluidsiren --time-parakeet gpu|cpu <model.gguf>"));
+        };
+        return parakeet_cpp::time_main(kind, std::path::Path::new(model));
+    }
 
     if args.first().map(String::as_str) == Some("--ensure-hyprland-hotkey") {
         match hyprland::ensure_configured()? {

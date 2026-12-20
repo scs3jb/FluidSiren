@@ -4,6 +4,8 @@
 #   scripts/backend.sh                 # print cpu | cuda | vulkan
 #   scripts/backend.sh --verify <bin>  # check <bin> links what this machine needs
 #   scripts/backend.sh --nvcc          # print the nvcc path, if any
+#   scripts/backend.sh --parakeet      # print cuda | vulkan | none: the GPU
+#                                      # copy of parakeet.cpp to build
 #
 # Rules (measured 2026-12-19, see README "Speech models"):
 #   NVIDIA card            -> cuda   (falls back to vulkan, then cpu, if the
@@ -11,6 +13,12 @@
 #   AMD card, >= 4 GiB VRAM -> vulkan (smaller AMD GPUs are integrated ones; the
 #                                     Radeon 610M took 9 s a clip, CPU Parakeet 0.26 s)
 #   anything else          -> cpu    (the app then defaults to Parakeet)
+# Parakeet (--parakeet) builds a GPU copy for any GPU, built-in ones too: the
+# app times it against the CPU copy on first start and keeps the faster
+# (Radeon 890M: 125 ms GPU, 338 ms CPU; Radeon 610M: slower than CPU).
+#   NVIDIA card with CUDA toolkit -> cuda
+#   any GPU and Vulkan build tools -> vulkan
+#   else                           -> none (CPU copy only)
 # FLUIDSIREN_BACKEND=cpu|cuda|vulkan skips detection.
 # FLUIDSIREN_SYSFS and FLUIDSIREN_TOOLS (a PATH) exist for scripts/test-backend.sh.
 set -euo pipefail
@@ -58,6 +66,27 @@ detect() {
     fi
     echo cpu
 }
+
+# Print the GPU copy of parakeet.cpp to build: cuda, vulkan or none.
+detect_parakeet() {
+    local nvidia=0 gpu=0 d class vendor
+    for d in "$sysfs"/bus/pci/devices/*; do
+        [[ -r "$d/class" && -r "$d/vendor" ]] || continue
+        class="$(<"$d/class")" vendor="$(<"$d/vendor")"
+        [[ "$class" == 0x03* ]] || continue
+        gpu=1
+        [[ "$vendor" == 0x10de ]] && nvidia=1
+    done
+    if (( nvidia )) && have_cuda_toolkit; then echo cuda
+    elif (( gpu )) && have_vulkan_toolkit; then echo vulkan
+    else echo none
+    fi
+}
+
+if [[ "${1:-}" == "--parakeet" ]]; then
+    detect_parakeet
+    exit
+fi
 
 backend="${FLUIDSIREN_BACKEND:-}"
 if [[ -z "$backend" ]]; then backend="$(detect)"; fi

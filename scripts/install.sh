@@ -70,6 +70,22 @@ else
 fi
 test -x target/release/fluidsiren-overlay
 FLUIDSIREN_BACKEND="$backend" bash scripts/backend.sh --verify target/release/fluidsiren
+
+# Parakeet (the default speech model) runs in parakeet.cpp, loaded at runtime:
+# a CPU copy always, plus a GPU copy (CUDA or Vulkan) when this machine has a
+# GPU and the build tools. The app times both on first start.
+pk_gpu="$(bash scripts/backend.sh --parakeet)"
+bash scripts/build-parakeet.sh cpu
+if [[ "$pk_gpu" != none ]]; then
+    if ! bash scripts/build-parakeet.sh "$pk_gpu"; then
+        echo "!!  Parakeet $pk_gpu build failed; Parakeet will run on the CPU" >&2
+        rm -f target/parakeet/gpu/libparakeet.so
+        pk_gpu=none
+    fi
+else
+    rm -f target/parakeet/gpu/libparakeet.so
+    echo "==> No GPU build tools for Parakeet; it will run on the CPU"
+fi
 if (( build_only )); then
     exit 0
 fi
@@ -92,6 +108,17 @@ if (( ${#libs[@]} )); then
     bash scripts/replace-files.sh "$libdir" "${libs[@]}"
     echo "==> Installed Parakeet libs to $libdir"
 fi
+
+pkdir="$HOME/.local/lib/fluidsiren/parakeet"
+for kind in cpu gpu; do
+    if [[ -f "target/parakeet/$kind/libparakeet.so" ]]; then
+        mkdir -p "$pkdir/$kind"
+        bash scripts/replace-files.sh "$pkdir/$kind" "target/parakeet/$kind/libparakeet.so"
+    else
+        rm -f "$pkdir/$kind/libparakeet.so"
+    fi
+done
+echo "==> Installed Parakeet engine to $pkdir (GPU: $pk_gpu)"
 
 # Desktop entry — its basename (dev.altic.FluidSiren) is the app id the
 # GlobalShortcuts portal attributes the hotkey to, so it must be installed.
@@ -178,11 +205,7 @@ case ":$PATH:" in
     *) echo "!!  $bindir is not on your PATH — add it to use 'fluidsiren' directly." ;;
 esac
 
-if [[ "$backend" == cpu ]]; then
-    first_model="Parakeet (~460 MB)"
-else
-    first_model="Whisper large-v3-turbo-q5_0 (~574 MB)"
-fi
+first_model="Parakeet v3 (~940 MB), then times GPU against CPU once (~15 s)"
 cat <<EOF
 
 Done ($backend build). Run:  fluidsiren

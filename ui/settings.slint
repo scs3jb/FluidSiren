@@ -4,7 +4,7 @@
 import { LineEdit, CheckBox, ComboBox, Button, VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
 
 export component Settings inherits Window {
-    in-out property <string> provider: "whisper";
+    in-out property <string> provider: "parakeet";
     in-out property <string> whisper-model: "base.en";
     in-out property <string> language: "en";
     in-out property <bool> enhance: false;
@@ -63,13 +63,13 @@ export component Settings inherits Window {
 
         Text { text: "Speech model"; color: #a6adc8; font-size: 13px; }
         ComboBox {
-            model: ["whisper", "parakeet"];
+            model: ["parakeet", "whisper"];
             current-value <=> root.provider;
         }
         Text {
             text: root.provider == "parakeet"
-                ? "Parakeet TDT — fast, accurate English (~460 MB, downloads on first use)"
-                : "Whisper — multilingual; pick a ggml model below";
+                ? "Parakeet v3 — fastest and most accurate; English, Spanish and 23 more European languages, found by itself (~940 MB, downloads on first use)"
+                : "Whisper — 99 languages; slower; pick a ggml model and language below";
             color: #6c7086;
             font-size: 11px;
             wrap: word-wrap;
