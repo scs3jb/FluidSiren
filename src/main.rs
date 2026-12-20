@@ -10,6 +10,7 @@ mod audio;
 mod config;
 mod engine;
 mod enhance;
+mod fillers;
 mod hotkey;
 mod hyprland;
 mod inject;
@@ -58,6 +59,11 @@ fn main() -> Result<()> {
             return Err(anyhow!("usage: fluidsiren --time-parakeet gpu|cpu <model.gguf>"));
         };
         return parakeet_cpp::time_main(kind, std::path::Path::new(model));
+    }
+
+    // Installer step: download the model "auto" picks and time GPU against CPU.
+    if args.first().map(String::as_str) == Some("--prepare") {
+        return parakeet_cpp::prepare_main();
     }
 
     if args.first().map(String::as_str) == Some("--ensure-hyprland-hotkey") {

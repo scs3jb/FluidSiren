@@ -32,6 +32,9 @@ pub type EventCallback = Box<dyn Fn(EngineEvent) + Send + 'static>;
 
 enum Command {
     LoadModel,
+    /// Settings changed: load the newly picked model now, keeping the old one
+    /// if that fails.
+    Reload,
     Start,
     Stop {
         reply: Option<Sender<String>>,
@@ -145,6 +148,17 @@ impl DictationEngine {
         rx.recv().unwrap_or_default()
     }
 
+    /// Load the model Settings now picks, if it changed, while no dictation is
+    /// running. Recording waits until it is loaded. A dictation in progress
+    /// picks the change up when it stops instead.
+    pub fn reload_if_idle(&self) {
+        let mut phase = self.phase.lock().unwrap();
+        if matches!(*phase, Phase::Idle) {
+            *phase = Phase::Loading;
+            let _ = self.cmd_tx.send(Command::Reload);
+        }
+    }
+
     /// Stop the engine and wait until its thread has freed the speech model.
     /// The process may exit right after this; a GPU model freed during exit
     /// can crash the driver.
@@ -213,6 +227,17 @@ fn run(
                     config = latest;
                 }
                 transcriber = load_model(&rt, &config, &on_event, &phase);
+            }
+            Command::Reload => {
+                if let Ok(latest) = Config::load() {
+                    config = latest;
+                }
+                if let Some(transcriber) = transcriber.as_mut() {
+                    let progress = |status| on_event(EngineEvent::Model(status));
+                    rt.block_on(transcriber.reload_if_changed(&config, &progress));
+                }
+                *phase.lock().unwrap() = Phase::Idle;
+                on_event(EngineEvent::Idle);
             }
             Command::Start => match Recorder::start() {
                 Ok(r) => {
@@ -337,6 +362,11 @@ fn process(
     if let Ok(latest) = Config::load() {
         *config = latest;
     }
+    let raw = if config.remove_fillers {
+        crate::fillers::remove_fillers(&raw)
+    } else {
+        raw
+    };
     let started = Instant::now();
     let text = rt.block_on(enhance::maybe_enhance(config, raw));
     tracing::info!(

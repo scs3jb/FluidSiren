@@ -4,7 +4,10 @@
 import { LineEdit, CheckBox, ComboBox, Button, VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
 
 export component Settings inherits Window {
-    in-out property <string> provider: "parakeet";
+    in-out property <string> provider: "auto";
+    // What "auto" uses on this machine, set by Rust (parakeet_cpp::describe_auto).
+    in-out property <string> auto-choice;
+    in-out property <bool> remove-fillers: true;
     in-out property <string> whisper-model: "base.en";
     in-out property <string> language: "en";
     in-out property <bool> enhance: false;
@@ -63,33 +66,43 @@ export component Settings inherits Window {
 
         Text { text: "Speech model"; color: #a6adc8; font-size: 13px; }
         ComboBox {
-            model: ["parakeet", "whisper"];
+            model: ["auto", "parakeet", "whisper"];
             current-value <=> root.provider;
         }
         Text {
-            text: root.provider == "parakeet"
-                ? "Parakeet v3 — fastest; English, Spanish and 23 more European languages, found by itself (~940 MB, downloads on first use)"
+            text: root.provider == "auto"
+                ? root.auto-choice + ". Recommended."
+                : root.provider == "parakeet"
+                ? "Parakeet — the parakeet_model in config.toml (default v3 q8_0); English, Spanish and 23 more European languages, found by itself (~940 MB, downloads when you save)"
                 : "Whisper — 99 languages; slower; a little more accurate in Spanish when Language is set to es";
             color: #6c7086;
             font-size: 11px;
             wrap: word-wrap;
         }
 
-        Text { text: "Whisper model"; color: #a6adc8; font-size: 13px; }
-        // Quick-pick presets; selecting one writes the free-text field below.
-        ComboBox {
-            model: ["tiny.en", "base.en", "small.en", "medium.en", "large-v3-turbo-q5_0", "large-v3-turbo", "large-v3"];
-            selected(value) => { root.whisper-model = value; }
-        }
-        LineEdit {
-            text <=> root.whisper-model;
-            placeholder-text: "e.g. base.en, or any whisper.cpp ggml name";
+        CheckBox {
+            text: "Remove \"uh\" and \"um\"";
+            checked <=> root.remove-fillers;
         }
 
-        Text { text: "Language"; color: #a6adc8; font-size: 13px; }
-        LineEdit {
-            text <=> root.language;
-            placeholder-text: "en, auto, de, fr, …";
+        if root.provider == "whisper": VerticalLayout {
+            spacing: 12px;
+            Text { text: "Whisper model"; color: #a6adc8; font-size: 13px; }
+            // Quick-pick presets; selecting one writes the free-text field below.
+            ComboBox {
+                model: ["tiny.en", "base.en", "small.en", "medium.en", "large-v3-turbo-q5_0", "large-v3-turbo", "large-v3"];
+                selected(value) => { root.whisper-model = value; }
+            }
+            LineEdit {
+                text <=> root.whisper-model;
+                placeholder-text: "e.g. base.en, or any whisper.cpp ggml name";
+            }
+
+            Text { text: "Language"; color: #a6adc8; font-size: 13px; }
+            LineEdit {
+                text <=> root.language;
+                placeholder-text: "en, auto, de, fr, …";
+            }
         }
 
         CheckBox {

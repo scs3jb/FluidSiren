@@ -34,7 +34,23 @@
       "(deleted)", new paths have new inodes, app kept running.
       Core dump kept: `coredumpctl info 3081373`.
 
+- [x] Speech model "auto" (default): best model for the machine. NVIDIA -> v3
+      f16 on CUDA; AMD -> v3 on Vulkan (q8_0 or f16, whichever tests better on
+      the AMD laptop); Intel Xe / CPU -> v3, GPU or CPU by timing. Settings shows
+      what auto chose and hides the Whisper boxes unless whisper is picked.
+      (Jacob, 2026-12-20)
+- [x] First run was ~17 s (model download + GPU/CPU timing on the first
+      dictation). Installer downloads the model and runs the timing; the app
+      loads a new model when Settings is saved, not at the next dictation.
+- [x] Remove "uh"/"um" fillers from transcripts (Jacob, 2026-12-20).
+
 ## Not verified
+
+- Settings window with the new "auto" option and the hidden Whisper boxes
+  (needs a person; automated tests open no windows).
+- Loading a model the moment Settings saves (tray app only; `--file` runs and
+  the installer's `--prepare` were checked).
+- `install.sh --prepare` on the AMD laptop and Intel Xe.
 
 - Parakeet on Intel Xe (the Intel laptop was offline on 2026-12-20).
 - Parakeet in the tray app with a real hotkey and mic (only `--file` mode and

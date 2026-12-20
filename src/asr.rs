@@ -38,16 +38,18 @@ pub struct LoadedTranscriber {
 
 impl LoadedTranscriber {
     pub async fn load(config: &Config, progress: Progress<'_>) -> Result<Self> {
+        let config = resolve(config, crate::parakeet_cpp::gpu_backend().as_deref());
         Ok(Self {
-            inner: load_transcriber(config, progress).await?,
-            config: config.clone(),
+            inner: load_transcriber(&config, progress).await?,
+            config,
         })
     }
 
     /// Load the model `config` selects if it differs from the current one.
     /// Returns whether a reload was attempted; on failure the previous model stays.
     pub async fn reload_if_changed(&mut self, config: &Config, progress: Progress<'_>) -> bool {
-        let (old, new) = (&self.config, config);
+        let new = &resolve(config, crate::parakeet_cpp::gpu_backend().as_deref());
+        let old = &self.config;
         let changed = old.provider != new.provider
             || if new.provider == "parakeet" {
                 old.parakeet_model != new.parakeet_model
@@ -77,6 +79,18 @@ impl LoadedTranscriber {
     pub fn from_parts(config: Config, inner: Box<dyn Transcriber>) -> Self {
         Self { config, inner }
     }
+}
+
+/// Turn provider "auto" into the Parakeet model best for this machine's GPU
+/// engine (`gpu_backend`: "cuda", "vulkan" or none).
+fn resolve(config: &Config, gpu_backend: Option<&str>) -> Config {
+    let mut c = config.clone();
+    if c.provider == "auto" {
+        c.provider = "parakeet".into();
+        c.parakeet_model = crate::parakeet_cpp::auto_model(gpu_backend).into();
+        c.parakeet_device = "auto".into();
+    }
+    c
 }
 
 /// Build the transcriber selected by `config.provider`, downloading its model on
@@ -296,5 +310,21 @@ mod tests {
         assert_eq!(download_percent(200, Some(200)), Some(100));
         assert_eq!(download_percent(500, Some(200)), Some(100));
         assert_eq!(download_percent(10, None), None);
+    }
+
+    #[test]
+    fn auto_picks_f16_on_cuda_and_q8_elsewhere() {
+        let cfg = crate::config::Config::default();
+        let pick = |backend| {
+            let c = super::resolve(&cfg, backend);
+            (c.provider, c.parakeet_model)
+        };
+        assert_eq!(pick(Some("cuda")), ("parakeet".into(), "tdt-0.6b-v3-f16".into()));
+        assert_eq!(pick(Some("vulkan")), ("parakeet".into(), "tdt-0.6b-v3-q8_0".into()));
+        assert_eq!(pick(None), ("parakeet".into(), "tdt-0.6b-v3-q8_0".into()));
+        // A picked provider is kept as it is.
+        let mut whisper = cfg.clone();
+        whisper.provider = "whisper".into();
+        assert_eq!(super::resolve(&whisper, Some("cuda")).provider, "whisper");
     }
 }

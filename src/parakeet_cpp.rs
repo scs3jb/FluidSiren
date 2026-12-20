@@ -211,6 +211,61 @@ fn lib_path(kind: Kind) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Which GPU engine the installed GPU copy uses ("cuda" or "vulkan"), from the
+/// `backend` file `scripts/build-parakeet.sh` writes next to it.
+pub fn gpu_backend() -> Option<String> {
+    let lib = lib_path(Kind::Gpu)?;
+    let text = std::fs::read_to_string(lib.with_file_name("backend")).ok()?;
+    Some(text.trim().to_string())
+}
+
+/// Best model for this machine, measured on 2026-12-20 (README "Speech models"):
+/// f16 on CUDA (more accurate and faster there); q8_0 on Vulkan (faster on the
+/// Radeon 890M: 109 ms vs 129 ms) and on the CPU (smaller download).
+pub fn auto_model(gpu_backend: Option<&str>) -> &'static str {
+    match gpu_backend {
+        Some("cuda") => "tdt-0.6b-v3-f16",
+        _ => crate::config::DEFAULT_PARAKEET_MODEL,
+    }
+}
+
+/// One line for Settings: what "auto" uses on this machine. Reads files only;
+/// never loads a model.
+pub fn describe_auto() -> String {
+    let backend = gpu_backend();
+    let model = auto_model(backend.as_deref());
+    let size = if model.ends_with("f16") { "f16" } else { "q8_0" };
+    let gpu = match backend.as_deref() {
+        Some("cuda") => "NVIDIA GPU (CUDA)",
+        Some("vulkan") => "GPU (Vulkan)",
+        Some(other) => return format!("Auto: Parakeet v3 {size}, GPU engine {other}"),
+        None => return format!("Auto: Parakeet v3 {size} on the CPU (no GPU engine installed)"),
+    };
+    let choice = lib_path(Kind::Gpu).and_then(|lib| {
+        let file = Config::models_dir().ok()?.join("..").join(CHOICE_FILE);
+        read_choice(&file, &choice_key(model, &lib))
+    });
+    match choice {
+        Some(Kind::Gpu) => format!("Auto: Parakeet v3 {size} on the {gpu}"),
+        Some(Kind::Cpu) => format!("Auto: Parakeet v3 {size} on the CPU (faster than this {gpu})"),
+        None => format!("Auto: Parakeet v3 {size}; {gpu} or CPU, whichever is faster (timed once)"),
+    }
+}
+
+/// Body of `fluidsiren --prepare`, run by the installer: download the model
+/// "auto" picks and time GPU against CPU, so the first dictation does not.
+pub fn prepare_main() -> Result<()> {
+    let mut cfg = Config::default();
+    cfg.parakeet_model = auto_model(gpu_backend().as_deref()).to_string();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let model = rt.block_on(ensure_model(&cfg.parakeet_model, &|_| {}))?;
+    let kind = pick_kind(&cfg, &model)?;
+    println!("==> Parakeet ready: {} on {}", cfg.parakeet_model, kind.name());
+    Ok(())
+}
+
 /// GPU or CPU, from `parakeet_device` ("gpu", "cpu" or "auto"). For "auto",
 /// use the stored result of an earlier timing, or time both now and store it.
 fn pick_kind(cfg: &Config, model: &Path) -> Result<Kind> {

@@ -99,5 +99,7 @@ if nm -D --defined-only "$lib" | grep -q ' ggml_'; then
     echo "!!  $lib exports ggml symbols; expected them hidden" >&2; exit 1
 fi
 mkdir -p "$out"
-bash "$here/scripts/replace-files.sh" "$out" "$lib"
+# The app reads `backend` to pick the model for this GPU engine.
+printf '%s\n' "$backend" > "$work/backend"
+bash "$here/scripts/replace-files.sh" "$out" "$lib" "$work/backend"
 echo "==> $out/libparakeet.so ($backend)"

@@ -26,6 +26,7 @@ src/
                  libparakeet.so (scripts/build-parakeet.sh); times GPU vs CPU once
   parakeet.rs    older Parakeet v2 via sherpa-onnx (feature "parakeet"); fallback only
   enhance.rs     Ollama cleanup pass (graceful fallback if absent)
+  fillers.rs     drops "uh"/"um" from transcripts before the Ollama pass
   inject.rs      clipboard delivery, Hyprland paste / KDE typing, and isolated tests
   hotkey.rs      global hotkey: portal (ashpd) self-bind + evdev fallback; live re-bind
   scope.rs       systemd-scope self-heal for portal app identity

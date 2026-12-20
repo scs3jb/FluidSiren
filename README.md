@@ -146,11 +146,12 @@ options, not part of the automated suite.
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `provider` | `parakeet` | `parakeet` \| `whisper` |
+| `provider` | `auto` | `auto` (best Parakeet v3 model for this machine) \| `parakeet` (uses `parakeet_model`) \| `whisper` |
 | `parakeet_model` | `tdt-0.6b-v3-q8_0` | any name from [parakeet-cpp-gguf](https://huggingface.co/mudler/parakeet-cpp-gguf); `tdt-0.6b-v2-q8_0` is English only |
 | `parakeet_device` | `auto` | `auto` (time GPU and CPU once, keep the faster) \| `gpu` \| `cpu` |
 | `whisper_model` | `large-v3-turbo-q5_0` (GPU build), `base.en` (CPU) | any whisper.cpp ggml name (`tiny.en`, `small.en`, `large-v3`, …) |
 | `language` | `en` | Whisper only: or `auto`, `es`, … (Parakeet finds the language itself) |
+| `remove_fillers` | `true` | drop "uh", "uhm", "erm", "hmm"; "um" only before a comma or full stop, since it is a word in German and Portuguese ([`src/fillers.rs`](src/fillers.rs)) |
 | `enhance` | `false` | Ollama cleanup pass |
 | `ollama_model` / `ollama_url` | `llama3.2:3b` / `http://localhost:11434` | |
 | `hotkey_backend` | `auto` | `auto` \| `portal` \| `evdev` |
@@ -158,32 +159,36 @@ options, not part of the automated suite.
 | `hotkey_key` | `F12` | hotkey (e.g. `F12`, `Ctrl+Shift+D`); change it in Settings to update the FluidSiren-managed binding |
 
 The settings window runs as a separate process and edits this file; the running
-app picks up changes live. The next dictation uses the saved provider, Whisper
-model, and language. The first dictation after a switch may take longer as the
-model loads or downloads. If loading fails, the app logs the error and uses the
-previous model.
+app picks up changes live. When you save a new speech model, the app loads it
+(and downloads it if needed) at once; a dictation started meanwhile waits for
+it. If loading fails, the app logs the error and uses the previous model.
 
 ## Speech models
 
 ```mermaid
 flowchart LR
-  A[FluidSiren] -->|default| P[Parakeet v3<br/>parakeet.cpp]
+  A[FluidSiren] -->|auto, default| P[Parakeet v3<br/>parakeet.cpp<br/>f16 on CUDA, q8_0 else]
   A -->|Settings| W[Whisper<br/>whisper.cpp]
-  P --> G{first start:<br/>time GPU and CPU}
+  P --> G{install or first start:<br/>time GPU and CPU}
   G -->|faster| GPU[gpu/libparakeet.so<br/>CUDA or Vulkan]
   G -->|faster| CPU[cpu/libparakeet.so]
 ```
 
 - **Parakeet TDT 0.6B v3** (default) — NVIDIA's model, run by
   [parakeet.cpp](https://github.com/mudler/parakeet.cpp) (MIT, on ggml). 25
-  European languages, found by itself. ~940 MB q8_0 GGUF, downloaded on first
-  use to `~/.local/share/fluidsiren/models/`. Model licence: CC-BY-4.0
+  European languages, found by itself. Provider `auto` picks the f16 model
+  (1.4 GB) when the GPU copy is CUDA, else q8_0 (940 MB). `install.sh` runs
+  `fluidsiren --prepare`, which downloads it to
+  `~/.local/share/fluidsiren/models/` and times GPU against CPU, so the first
+  dictation does not wait. The GPU engine (CUDA or Vulkan) is chosen when
+  `install.sh` builds it (recorded in `parakeet/gpu/backend`); run the installer
+  again after changing the GPU. Model licence: CC-BY-4.0
   ([model card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)).
 - **Whisper** — `whisper.cpp`; 99 languages; set `language` for non-English.
 - If parakeet.cpp cannot load, the app falls back to the older English-only
   Parakeet v2 (sherpa-onnx, CPU), then to Whisper.
 
-On first start the app runs `fluidsiren --time-parakeet gpu|cpu` in child
+On install (or first start) the app runs `fluidsiren --time-parakeet gpu|cpu` in child
 processes, keeps the faster copy, and stores the choice in
 `~/.local/share/fluidsiren/parakeet-device.txt` (redone when the model or GPU
 library changes; delete the file to redo it).
@@ -206,7 +211,9 @@ per clip with the model loaded:
 The f16 model (1.4 GB) gave the same errors (±0.05%). It was faster only on
 the RTX 5090: 36 ms against 71 ms for q8_0 with Vulkan (Spanish), 17 ms
 against 19 ms with CUDA. On the Radeon 890M and the CPUs, q8_0 was as fast or
-faster, so q8_0 is the default. On the weak Radeon 610M the GPU is slower than
+faster, so `auto` uses f16 only on CUDA. Timing the installed app on the 890M
+(8 s clip, 2026-12-20): q8_0 109 ms, f16 129 ms on the GPU; 315 / 297 ms on the
+CPU. On the weak Radeon 610M the GPU is slower than
 the CPU, which is why the app times both.
 
 Earlier (2026-12-19, a different 80-clip English set): Whisper turbo 3.4% and

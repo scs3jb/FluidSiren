@@ -8,7 +8,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// ASR provider: "parakeet" (parakeet.cpp) | "whisper".
+    /// ASR provider: "auto" (best Parakeet model for this machine, see
+    /// `parakeet_cpp::auto_model`) | "parakeet" (uses `parakeet_model`) | "whisper".
     pub provider: String,
     /// Parakeet GGUF model name, from huggingface.co/mudler/parakeet-cpp-gguf.
     /// v3 covers 25 European languages; "tdt-0.6b-v2-q8_0" is English only.
@@ -20,6 +21,8 @@ pub struct Config {
     pub whisper_model: String,
     /// Language hint for whisper ("en", "auto", ...).
     pub language: String,
+    /// Drop spoken fillers ("uh", "um") from transcripts (`fillers.rs`).
+    pub remove_fillers: bool,
     /// Whether to run the Ollama enhancement pass (M3).
     pub enhance: bool,
     /// Ollama model used for enhancement.
@@ -54,11 +57,12 @@ fn default_whisper_model() -> &'static str {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            provider: "parakeet".to_string(),
+            provider: "auto".to_string(),
             parakeet_model: DEFAULT_PARAKEET_MODEL.to_string(),
             parakeet_device: "auto".to_string(),
             whisper_model: default_whisper_model().to_string(),
             language: "en".to_string(),
+            remove_fillers: true,
             enhance: false,
             ollama_model: "llama3.2:3b".to_string(),
             ollama_url: "http://localhost:11434".to_string(),
@@ -127,12 +131,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_parakeet_v3_on_every_build() {
+    fn default_is_auto_on_every_build() {
         let cfg = Config::default();
         assert_eq!(
             (cfg.provider.as_str(), cfg.parakeet_model.as_str(), cfg.parakeet_device.as_str()),
-            ("parakeet", "tdt-0.6b-v3-q8_0", "auto")
+            ("auto", "tdt-0.6b-v3-q8_0", "auto")
         );
+        assert!(cfg.remove_fillers);
         let whisper = if cfg!(any(feature = "cuda", feature = "vulkan")) {
             "large-v3-turbo-q5_0"
         } else {

@@ -217,6 +217,7 @@ pub fn run(build_engine: impl FnOnce(EventCallback) -> DictationEngine) -> anyho
     });
 
     let engine = build_engine(callback);
+    spawn_config_watch(engine.clone());
 
     // 4. Spawn the tray (its own background thread; non-fatal if SNI is absent).
     //    Hold the slot while spawning so no state change lands in between.
@@ -248,6 +249,7 @@ pub fn run(build_engine: impl FnOnce(EventCallback) -> DictationEngine) -> anyho
 fn persist_settings(s: &Settings, cfg: &Arc<Mutex<Config>>) {
     let mut c = cfg.lock().unwrap();
     c.provider = s.get_provider().to_string();
+    c.remove_fillers = s.get_remove_fillers();
     c.whisper_model = s.get_whisper_model().to_string();
     c.language = s.get_language().to_string();
     c.enhance = s.get_enhance();
@@ -269,6 +271,8 @@ pub fn run_settings(cfg: Arc<Mutex<Config>>) -> anyhow::Result<()> {
     {
         let c = cfg.lock().unwrap();
         settings.set_provider(c.provider.clone().into());
+        settings.set_auto_choice(crate::parakeet_cpp::describe_auto().into());
+        settings.set_remove_fillers(c.remove_fillers);
         settings.set_whisper_model(c.whisper_model.clone().into());
         settings.set_language(c.language.clone().into());
         settings.set_enhance(c.enhance);
@@ -403,6 +407,25 @@ pub fn run_settings(cfg: Arc<Mutex<Config>>) -> anyhow::Result<()> {
     settings.show()?; // shown before run_event_loop → maps correctly
     slint::run_event_loop()?;
     Ok(())
+}
+
+/// Watch the config file and load a newly picked speech model as soon as
+/// Settings saves it, so the next dictation does not wait for the load.
+fn spawn_config_watch(engine: DictationEngine) {
+    std::thread::Builder::new()
+        .name("config-watch".into())
+        .spawn(move || {
+            let mut last = Config::config_mtime();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let now = Config::config_mtime();
+                if now != last {
+                    last = now;
+                    engine.reload_if_idle();
+                }
+            }
+        })
+        .expect("spawn config-watch thread");
 }
 
 /// Poll the local Ollama server every few seconds and push the result into the

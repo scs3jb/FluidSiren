@@ -113,12 +113,22 @@ pkdir="$HOME/.local/lib/fluidsiren/parakeet"
 for kind in cpu gpu; do
     if [[ -f "target/parakeet/$kind/libparakeet.so" ]]; then
         mkdir -p "$pkdir/$kind"
-        bash scripts/replace-files.sh "$pkdir/$kind" "target/parakeet/$kind/libparakeet.so"
+        files=("target/parakeet/$kind/libparakeet.so")
+        [[ -f "target/parakeet/$kind/backend" ]] && files+=("target/parakeet/$kind/backend")
+        bash scripts/replace-files.sh "$pkdir/$kind" "${files[@]}"
     else
-        rm -f "$pkdir/$kind/libparakeet.so"
+        rm -f "$pkdir/$kind/libparakeet.so" "$pkdir/$kind/backend"
     fi
 done
 echo "==> Installed Parakeet engine to $pkdir (GPU: $pk_gpu)"
+
+# Download the model "auto" picks and time GPU against CPU now, so the first
+# dictation does not wait for them. Runs the installed binary: the stored
+# choice is keyed to the installed GPU library.
+echo "==> Preparing Parakeet (one-time download, up to 1.4 GB) …"
+if ! "$bindir/fluidsiren" --prepare; then
+    echo "!!  Parakeet prepare failed; the app will retry on first use" >&2
+fi
 
 # Desktop entry — its basename (dev.altic.FluidSiren) is the app id the
 # GlobalShortcuts portal attributes the hotkey to, so it must be installed.
@@ -205,11 +215,10 @@ case ":$PATH:" in
     *) echo "!!  $bindir is not on your PATH — add it to use 'fluidsiren' directly." ;;
 esac
 
-first_model="Parakeet v3 (~940 MB), then times GPU against CPU once (~15 s)"
 cat <<EOF
 
 Done ($backend build). Run:  fluidsiren
-  • first run downloads the speech model: ${first_model}
+  • Speech model "auto" picks Parakeet v3 for this GPU (see Settings)
   • KDE binds the hotkey from Settings (default F12)
   • optional: Ollama cleans up transcripts when enabled in Settings
     (set up above if it succeeded; otherwise run scripts/setup-ollama.sh --user)
