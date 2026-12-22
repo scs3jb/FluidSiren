@@ -369,6 +369,9 @@ fn process(
     };
     let started = Instant::now();
     let text = rt.block_on(enhance::maybe_enhance(config, raw));
+    // After the Ollama pass, which may rewrite numbers its own way.
+    let text =
+        crate::numbers::format_numbers(&text, config.format_numbers, config.format_dates);
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis(),
         "cleanup finished"

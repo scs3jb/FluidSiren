@@ -14,6 +14,7 @@ mod fillers;
 mod hotkey;
 mod hyprland;
 mod inject;
+mod numbers;
 mod ollama;
 mod overlay;
 #[cfg(feature = "parakeet")]

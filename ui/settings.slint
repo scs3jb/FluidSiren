@@ -8,6 +8,8 @@ export component Settings inherits Window {
     // What "auto" uses on this machine, set by Rust (parakeet_cpp::describe_auto).
     in-out property <string> auto-choice;
     in-out property <bool> remove-fillers: true;
+    in-out property <bool> format-numbers: true;
+    in-out property <bool> format-dates: true;
     in-out property <string> whisper-model: "base.en";
     in-out property <string> language: "en";
     in-out property <bool> enhance: false;
@@ -83,6 +85,14 @@ export component Settings inherits Window {
         CheckBox {
             text: "Remove \"uh\" and \"um\"";
             checked <=> root.remove-fillers;
+        }
+        CheckBox {
+            text: "Write numbers as digits (\"23\", not \"twenty-three\")";
+            checked <=> root.format-numbers;
+        }
+        CheckBox {
+            text: "Write dates as digits (\"20th\", not \"twentieth\")";
+            checked <=> root.format-dates;
         }
 
         if root.provider == "whisper": VerticalLayout {

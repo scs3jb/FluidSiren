@@ -250,6 +250,8 @@ fn persist_settings(s: &Settings, cfg: &Arc<Mutex<Config>>) {
     let mut c = cfg.lock().unwrap();
     c.provider = s.get_provider().to_string();
     c.remove_fillers = s.get_remove_fillers();
+    c.format_numbers = s.get_format_numbers();
+    c.format_dates = s.get_format_dates();
     c.whisper_model = s.get_whisper_model().to_string();
     c.language = s.get_language().to_string();
     c.enhance = s.get_enhance();
@@ -273,6 +275,8 @@ pub fn run_settings(cfg: Arc<Mutex<Config>>) -> anyhow::Result<()> {
         settings.set_provider(c.provider.clone().into());
         settings.set_auto_choice(crate::parakeet_cpp::describe_auto().into());
         settings.set_remove_fillers(c.remove_fillers);
+        settings.set_format_numbers(c.format_numbers);
+        settings.set_format_dates(c.format_dates);
         settings.set_whisper_model(c.whisper_model.clone().into());
         settings.set_language(c.language.clone().into());
         settings.set_enhance(c.enhance);

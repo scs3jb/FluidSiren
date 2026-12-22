@@ -23,6 +23,10 @@ pub struct Config {
     pub language: String,
     /// Drop spoken fillers ("uh", "um") from transcripts (`fillers.rs`).
     pub remove_fillers: bool,
+    /// Write numbers in digits ("23"); off writes them in words (`numbers.rs`).
+    pub format_numbers: bool,
+    /// Write dates in digits ("20th", "2026"); off writes them in words.
+    pub format_dates: bool,
     /// Whether to run the Ollama enhancement pass (M3).
     pub enhance: bool,
     /// Ollama model used for enhancement.
@@ -63,6 +67,8 @@ impl Default for Config {
             whisper_model: default_whisper_model().to_string(),
             language: "en".to_string(),
             remove_fillers: true,
+            format_numbers: true,
+            format_dates: true,
             enhance: false,
             ollama_model: "llama3.2:3b".to_string(),
             ollama_url: "http://localhost:11434".to_string(),
@@ -137,7 +143,7 @@ mod tests {
             (cfg.provider.as_str(), cfg.parakeet_model.as_str(), cfg.parakeet_device.as_str()),
             ("auto", "tdt-0.6b-v3-q8_0", "auto")
         );
-        assert!(cfg.remove_fillers);
+        assert!(cfg.remove_fillers && cfg.format_numbers && cfg.format_dates);
         let whisper = if cfg!(any(feature = "cuda", feature = "vulkan")) {
             "large-v3-turbo-q5_0"
         } else {
@@ -154,5 +160,7 @@ mod tests {
             (cfg.provider.as_str(), cfg.whisper_model.as_str()),
             ("whisper", "medium.en")
         );
+        // A config from before these settings existed gets them on.
+        assert!(cfg.format_numbers && cfg.format_dates);
     }
 }
