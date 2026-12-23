@@ -35,6 +35,16 @@ if [[ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]]; then
     git -C "$src" fetch -q --depth 1 origin "$commit"
     git -C "$src" checkout -q FETCH_HEAD
     git -C "$src" submodule update -q --init --depth 1 third_party/ggml
+    rm -f "$work/applied.patch"
+fi
+
+# Our change: a call that writes only Latin letters. Applied again only when the
+# patch changes, so an unchanged build stays quick.
+patch="$here/patches/parakeet-latin-only.patch"
+if ! cmp -s "$patch" "$work/applied.patch"; then
+    git -C "$src" checkout -q -- src include
+    git -C "$src" apply "$patch"
+    cp "$patch" "$work/applied.patch"
 fi
 
 flags=(

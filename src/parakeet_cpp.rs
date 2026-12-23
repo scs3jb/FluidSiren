@@ -37,6 +37,9 @@ struct Lib {
     load: LoadFn,
     load_error: LoadErrorFn,
     transcribe_pcm: PcmFn,
+    /// Same, but writes only Latin letters (`patches/parakeet-latin-only.patch`).
+    /// None in a library built before the patch.
+    transcribe_pcm_latin: Option<PcmFn>,
     free_string: FreeStringFn,
     last_error: LastErrorFn,
     free: FreeFn,
@@ -72,6 +75,9 @@ impl Lib {
                 transcribe_pcm: std::mem::transmute::<*mut c_void, PcmFn>(sym(
                     "parakeet_capi_transcribe_pcm",
                 )?),
+                transcribe_pcm_latin: sym("parakeet_capi_transcribe_pcm_latin")
+                    .ok()
+                    .map(|p| std::mem::transmute::<*mut c_void, PcmFn>(p)),
                 free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(sym(
                     "parakeet_capi_free_string",
                 )?),
@@ -92,6 +98,8 @@ pub struct ParakeetCpp {
     lib: Lib,
     ctx: Mutex<*mut c_void>,
     kind: Kind,
+    /// Write only Latin letters; see [`uses_latin_letters`].
+    latin_only: bool,
 }
 
 // SAFETY: the context is only used under the mutex; parakeet.cpp allows calls
@@ -107,14 +115,18 @@ impl ParakeetCpp {
         progress(ModelStatus::Loading {
             model: "Parakeet".into(),
         });
-        match Self::open(kind, &model) {
-            Ok(p) => Ok(p),
+        let mut p = match Self::open(kind, &model) {
             Err(e) if kind == Kind::Gpu => {
                 tracing::warn!("Parakeet GPU failed, using CPU: {e:#}");
                 Self::open(Kind::Cpu, &model)
             }
-            Err(e) => Err(e),
+            other => other,
+        }?;
+        p.latin_only = uses_latin_letters(&cfg.language);
+        if p.latin_only && p.lib.transcribe_pcm_latin.is_none() {
+            tracing::warn!("this Parakeet library is old: short words may come out in Russian letters; run scripts/install.sh");
         }
+        Ok(p)
     }
 
     fn open(kind: Kind, model: &Path) -> Result<Self> {
@@ -134,6 +146,7 @@ impl ParakeetCpp {
             lib,
             ctx: Mutex::new(ctx),
             kind,
+            latin_only: false,
         };
         // The first call builds GPU pipelines; do it now, not on the first dictation.
         p.transcribe(&test_audio(1.0))
@@ -146,8 +159,12 @@ impl Transcriber for ParakeetCpp {
     fn transcribe(&self, audio_16k_mono: &[f32]) -> Result<String> {
         let ctx = self.ctx.lock().unwrap();
         let n = c_int::try_from(audio_16k_mono.len()).context("clip too long")?;
+        let transcribe = match self.lib.transcribe_pcm_latin {
+            Some(latin) if self.latin_only => latin,
+            _ => self.lib.transcribe_pcm,
+        };
         // SAFETY: ctx is a live context; the audio slice outlives the call.
-        let text = unsafe { (self.lib.transcribe_pcm)(*ctx, audio_16k_mono.as_ptr(), n, 16000, 0) };
+        let text = unsafe { transcribe(*ctx, audio_16k_mono.as_ptr(), n, 16000, 0) };
         if text.is_null() {
             // SAFETY: last_error returns a valid C string for a live context.
             let err = unsafe { CStr::from_ptr((self.lib.last_error)(*ctx)) };
@@ -177,6 +194,15 @@ impl Drop for ParakeetCpp {
             }
         }
     }
+}
+
+/// Whether the `language` setting is written in the Latin alphabet. Parakeet v3
+/// guesses the language of each clip, and on one short word it can guess Russian
+/// ("test" came out as "Эмокс."). "auto" allows every alphabet.
+fn uses_latin_letters(language: &str) -> bool {
+    let language = language.trim().to_ascii_lowercase();
+    let code = language.split(['-', '_']).next().unwrap_or("");
+    !matches!(code, "" | "auto" | "bg" | "ru" | "uk" | "el" | "be" | "mk" | "sr")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,6 +474,46 @@ mod tests {
         assert_eq!(faster(None, Some(280.0)), Kind::Cpu);
         assert_eq!(faster(Some(30.0), None), Kind::Gpu);
         assert_eq!(faster(None, None), Kind::Cpu);
+    }
+
+    #[test]
+    fn latin_letters_follow_the_language_setting() {
+        for l in ["en", "es", "EN", "en-GB", "pl", " de "] {
+            assert!(uses_latin_letters(l), "{l}");
+        }
+        for l in ["auto", "", "ru", "uk_UA", "bg", "el"] {
+            assert!(!uses_latin_letters(l), "{l}");
+        }
+    }
+
+    /// Jacob said "test" and got "Эмокс." (2026-12-23). Runs every 16 kHz mono
+    /// .wav in FLUIDSIREN_SHORT_WORDS_DIR (clips of one Latin-alphabet word) with half
+    /// a second of silence on each side, as in a hotkey recording.
+    #[test]
+    #[ignore = "needs built parakeet libraries, a model and one-word clips"]
+    fn short_words_stay_in_latin_letters() {
+        let env = |k: &str| PathBuf::from(std::env::var_os(k).unwrap());
+        let foreign = |t: &str| t.chars().any(|c| ('\u{370}'..'\u{1d00}').contains(&c));
+        let clips: Vec<Vec<f32>> = std::fs::read_dir(env("FLUIDSIREN_SHORT_WORDS_DIR"))
+            .unwrap()
+            .map(|e| {
+                let silence = vec![0.0; 8000];
+                let word = crate::audio::load_wav(&e.unwrap().path()).unwrap();
+                [silence.clone(), word, silence].concat()
+            })
+            .collect();
+        assert!(!clips.is_empty());
+        for kind in [Kind::Gpu, Kind::Cpu] {
+            let mut p = ParakeetCpp::open(kind, &env("FLUIDSIREN_PARAKEET_TEST_MODEL")).unwrap();
+            let mut count = |latin_only| {
+                p.latin_only = latin_only;
+                clips.iter().filter(|c| foreign(&p.transcribe(c).unwrap())).count()
+            };
+            let (before, after) = (count(false), count(true));
+            println!("{}: {} clips, {before} foreign before, {after} after", kind.name(), clips.len());
+            assert!(before > 0, "clips do not show the problem");
+            assert_eq!(after, 0);
+        }
     }
 
     #[test]

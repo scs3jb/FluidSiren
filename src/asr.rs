@@ -58,11 +58,12 @@ impl LoadedTranscriber {
         let new = &resolve(config, crate::parakeet_cpp::gpu_backend().as_deref());
         let old = &self.config;
         let changed = old.provider != new.provider
+            || old.language != new.language
             || if new.provider == "parakeet" {
                 old.parakeet_model != new.parakeet_model
                     || old.parakeet_device != new.parakeet_device
             } else {
-                old.whisper_model != new.whisper_model || old.language != new.language
+                old.whisper_model != new.whisper_model
             };
         if changed {
             match Self::load(config, progress).await {

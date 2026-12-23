@@ -1,0 +1,142 @@
+diff --git a/include/parakeet_capi.h b/include/parakeet_capi.h
+index 739cd70..ad1d9d9 100644
+--- a/include/parakeet_capi.h
++++ b/include/parakeet_capi.h
+@@ -152,6 +152,10 @@ char* parakeet_capi_transcribe_path(parakeet_ctx* ctx, const char* wav_path,
+ char* parakeet_capi_transcribe_pcm(parakeet_ctx* ctx, const float* samples,
+                                    int n_samples, int sample_rate, int decoder);
+ 
++// FluidSiren: like parakeet_capi_transcribe_pcm, but writes only Latin letters.
++char* parakeet_capi_transcribe_pcm_latin(parakeet_ctx* ctx, const float* samples,
++                                         int n_samples, int sample_rate, int decoder);
++
+ // Like parakeet_capi_transcribe_path but selects the language prompt for
+ // multilingual (nemotron) models. `target_lang` is a locale string (e.g. "en",
+ // "de", "auto"); NULL or "" uses the model's default ("auto"). Ignored by
+diff --git a/src/decode_common.hpp b/src/decode_common.hpp
+index 5bae7e0..d81a089 100644
+--- a/src/decode_common.hpp
++++ b/src/decode_common.hpp
+@@ -1,12 +1,57 @@
+ #pragma once
+ #include <cmath>
++#include <cstdint>
++#include <string>
++#include <vector>
+ namespace pk {
++// FluidSiren: tokens the greedy decoders must not pick on this thread
++// (1 = banned, indexed by token id), or null. Set by LatinOnly.
++inline thread_local const std::vector<uint8_t>* t_banned = nullptr;
++
++// True if the UTF-8 piece has a letter outside the Latin alphabet: U+0370
++// (Greek, Cyrillic, ...) up to U+1CFF, or U+2E80 and above (CJK, ...).
++// Accents, punctuation, currency signs and U+2581 are allowed.
++inline bool piece_not_latin(const std::string& s) {
++    for (size_t i = 0; i < s.size();) {
++        const unsigned char c = (unsigned char)s[i];
++        const int n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
++        uint32_t cp = n == 1 ? c : c & (0xFFu >> (n + 1));
++        for (int j = 1; j < n && i + j < s.size(); ++j)
++            cp = (cp << 6) | ((unsigned char)s[i + j] & 0x3F);
++        if ((cp >= 0x370 && cp <= 0x1CFF) || cp >= 0x2E80) return true;
++        i += n;
++    }
++    return false;
++}
++
++// Bans every non-Latin piece on this thread while it lives.
++struct LatinOnly {
++    std::vector<uint8_t> banned;
++    explicit LatinOnly(const std::vector<std::string>& pieces) : banned(pieces.size()) {
++        for (size_t i = 0; i < pieces.size(); ++i) banned[i] = piece_not_latin(pieces[i]);
++        t_banned = &banned;
++    }
++    ~LatinOnly() { t_banned = nullptr; }
++    LatinOnly(const LatinOnly&) = delete;
++    LatinOnly& operator=(const LatinOnly&) = delete;
++};
++
+ // argmax over a[0..n): first index of the max (matches torch.max tie-break).
+ inline int decode_argmax(const float* a, int n) {
+     int best = 0; float bv = a[0];
+     for (int i = 1; i < n; ++i) if (a[i] > bv) { bv = a[i]; best = i; }
+     return best;
+ }
++// decode_argmax over token logits, skipping banned tokens. Blank is past the
++// last piece, so it is never banned.
++inline int decode_token_argmax(const float* a, int n) {
++    if (!t_banned) return decode_argmax(a, n);
++    const int m = (int)t_banned->size();
++    int best = -1;
++    for (int i = 0; i < n; ++i)
++        if ((i >= m || !(*t_banned)[i]) && (best < 0 || a[i] > a[best])) best = i;
++    return best < 0 ? 0 : best;
++}
+ // NeMo rescaled max_prob confidence over a[0..n) at index k:
+ //   conf = (N*p_max - 1)/(N - 1), p_max = softmax(a)[k]. Stable softmax.
+ inline float decode_max_prob_conf(const float* a, int n, int k) {
+diff --git a/src/parakeet_capi.cpp b/src/parakeet_capi.cpp
+index a6b6e49..1f81bc7 100644
+--- a/src/parakeet_capi.cpp
++++ b/src/parakeet_capi.cpp
+@@ -1,3 +1,4 @@
++#include "decode_common.hpp"
+ #include "parakeet_capi.h"
+ #include "parakeet.h"     // pk::Decoder
+ #include "model.hpp"      // pk::Model
+@@ -523,6 +524,16 @@ extern "C" char* parakeet_capi_transcribe_pcm(parakeet_ctx* ctx, const float* sa
+                                              decoder, nullptr);
+ }
+ 
++// FluidSiren: like parakeet_capi_transcribe_pcm, but writes only Latin letters.
++extern "C" char* parakeet_capi_transcribe_pcm_latin(parakeet_ctx* ctx, const float* samples,
++                                                    int n_samples, int sample_rate,
++                                                    int decoder) {
++    if (!ctx || !ctx->model)
++        return parakeet_capi_transcribe_pcm(ctx, samples, n_samples, sample_rate, decoder);
++    pk::LatinOnly only(ctx->model->config().tokenizer_pieces);
++    return parakeet_capi_transcribe_pcm(ctx, samples, n_samples, sample_rate, decoder);
++}
++
+ extern "C" int parakeet_capi_transcribe_pcm_logits(parakeet_ctx* ctx,
+                                                     const float* samples, int n_samples,
+                                                     int sample_rate, float** out_logits,
+diff --git a/src/rnnt.cpp b/src/rnnt.cpp
+index 3c32517..f24a839 100644
+--- a/src/rnnt.cpp
++++ b/src/rnnt.cpp
+@@ -76,7 +76,7 @@ std::vector<int32_t> rnnt_decode_frames(const PredictionNet& pred, const Joint&
+             joint.step_logits(enc_proj.data() + (size_t)t * H,
+                               g.data(), (int)g.size(), logits);
+ 
+-            const int k = decode_argmax(logits.data(), token_count);
++            const int k = decode_token_argmax(logits.data(), token_count);
+ 
+             // Blank -> stop emitting at this frame and advance time.
+             if (k == blank_id) break;
+diff --git a/src/tdt.cpp b/src/tdt.cpp
+index 5914434..eb07fb1 100644
+--- a/src/tdt.cpp
++++ b/src/tdt.cpp
+@@ -78,7 +78,7 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+                               g.data(), (int)g.size(), logits);
+ 
+             // Split: token logits [0, token_count), duration logits [token_count, V_plus).
+-            const int k   = decode_argmax(logits.data(), token_count);
++            const int k   = decode_token_argmax(logits.data(), token_count);
+             const int d_k = decode_argmax(logits.data() + token_count, num_dur);
+             skip = durations[d_k];
+ 
+diff --git a/src/transducer_batch.cpp b/src/transducer_batch.cpp
+index 8b09252..d5321c8 100644
+--- a/src/transducer_batch.cpp
++++ b/src/transducer_batch.cpp
+@@ -151,7 +151,7 @@ void transducer_greedy_batch(
+         for (int n = 0; n < N; ++n) {
+             if (!active[n]) continue;
+             const float* lz = logits.data() + (size_t)n * Vp;
+-            const int k = decode_argmax(lz, token_count);
++            const int k = decode_token_argmax(lz, token_count);
+ 
+             if (is_tdt) {
+                 // --- tdt.cpp inner iteration ---

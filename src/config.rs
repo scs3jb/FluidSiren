@@ -19,7 +19,8 @@ pub struct Config {
     pub parakeet_device: String,
     /// Whisper ggml model name (resolved against the whisper.cpp HF repo).
     pub whisper_model: String,
-    /// Language hint for whisper ("en", "auto", ...).
+    /// Language you speak ("en", "es", "auto", ...). Whisper listens for it.
+    /// Parakeet uses it only to pick the alphabet (`parakeet_cpp::uses_latin_letters`).
     pub language: String,
     /// Unload the speech model after this many idle seconds, to free GPU
     /// memory; it loads again when a recording starts. 0 keeps it loaded.

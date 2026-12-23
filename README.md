@@ -154,7 +154,7 @@ options, not part of the automated suite.
 | `parakeet_model` | `tdt-0.6b-v3-q8_0` | any name from [parakeet-cpp-gguf](https://huggingface.co/mudler/parakeet-cpp-gguf); `tdt-0.6b-v2-q8_0` is English only |
 | `parakeet_device` | `auto` | `auto` (time GPU and CPU once, keep the faster) \| `gpu` \| `cpu` |
 | `whisper_model` | `large-v3-turbo-q5_0` (GPU build), `base.en` (CPU) | any whisper.cpp ggml name (`tiny.en`, `small.en`, `large-v3`, …) |
-| `language` | `en` | Whisper only: or `auto`, `es`, … (Parakeet finds the language itself) |
+| `language` | `en` | or `auto`, `es`, … Whisper listens for this language. Parakeet finds the language itself, but writes only Latin letters unless this is `auto`, `bg`, `el`, `ru` or `uk` |
 | `unload_after_secs` | `60` | unload the speech model after this many idle seconds, to free GPU memory; `0` keeps it loaded |
 | `remove_fillers` | `true` | drop words said twice by mistake ("the um the"; English only) and "uh", "uhm", "erm", "hmm", and in English text also "um", "ah", "er", "eh". In other languages "um" goes only before a comma or full stop, since it is a word in German and Portuguese ([`src/fillers.rs`](src/fillers.rs)) |
 | `format_numbers` | `true` | on: "twenty three" becomes "23"; off: "23" becomes "twenty-three". A lone "one", and "first" to "third" outside dates, stay words. English only ([`src/numbers.rs`](src/numbers.rs)) |
@@ -191,6 +191,11 @@ flowchart LR
   `install.sh` builds it (recorded in `parakeet/gpu/backend`); run the installer
   again after changing the GPU. Model licence: CC-BY-4.0
   ([model card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)).
+  On one short word v3 can guess Russian: "test" came out as "Эмокс.". So with
+  a Latin-alphabet `language` (the default is `en`) the decoder skips Cyrillic
+  and Greek ([patch](patches/parakeet-latin-only.patch)). On 800 one-word English
+  clips with half a second of silence on each side (2026-12-23, f16, CUDA),
+  Russian or Greek results went from 41 to 0 and right words from 643 to 662.
 - **Whisper** — `whisper.cpp`; 99 languages; set `language` for non-English.
 - If parakeet.cpp cannot load, the app falls back to the older English-only
   Parakeet v2 (sherpa-onnx, CPU), then to Whisper.

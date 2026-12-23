@@ -107,12 +107,18 @@ export component Settings inherits Window {
                 text <=> root.whisper-model;
                 placeholder-text: "e.g. base.en, or any whisper.cpp ggml name";
             }
+        }
 
-            Text { text: "Language"; color: #a6adc8; font-size: 13px; }
-            LineEdit {
-                text <=> root.language;
-                placeholder-text: "en, auto, de, fr, …";
-            }
+        Text { text: "Language"; color: #a6adc8; font-size: 13px; }
+        LineEdit {
+            text <=> root.language;
+            placeholder-text: "en, auto, de, fr, …";
+        }
+        if root.provider != "whisper": Text {
+            text: "Parakeet hears 25 languages by itself. Use auto, or bg, el, ru or uk, to write Cyrillic or Greek letters.";
+            color: #6c7086;
+            font-size: 11px;
+            wrap: word-wrap;
         }
 
         CheckBox {
