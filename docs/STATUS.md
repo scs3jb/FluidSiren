@@ -62,9 +62,14 @@
   (needs a person; automated tests open no windows).
 - Loading a model the moment Settings saves (tray app only; `--file` runs and
   the installer's `--prepare` were checked).
-- `install.sh --prepare` on the AMD laptop and Intel Xe.
+- `install.sh --prepare` on the AMD laptop.
 
-- Parakeet on Intel Xe (the Intel laptop was offline on 2026-12-20).
+- Parakeet on Intel Xe: tested on the Intel laptop (Arc B390, Core Ultra X7
+  368H) on 2026-12-23. `--time-parakeet` (8 s clip, q8_0): Vulkan 92 ms, CPU
+  390 ms, so "auto" uses the GPU. `--file` gives the right text. Still to do:
+  the tray app there with a real hotkey and mic.
+- Two installers at once download the model to the same `.part` file; the
+  slower one then fails its prepare step (seen 2026-12-23, file was intact).
 - Parakeet in the tray app with a real hotkey and mic (only `--file` mode and
   tests ran). Jacob's config says `provider = "whisper"`, so he must pick
   parakeet in Settings first.
