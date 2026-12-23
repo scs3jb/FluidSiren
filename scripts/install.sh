@@ -71,7 +71,16 @@ case "$backend" in
     *) echo "unknown backend '$backend' (use cpu, cuda or vulkan)" >&2; exit 2 ;;
 esac
 
-echo "==> Building release for $backend${features:+ (features: $features)} …"
+# Two engines, two choices: say both, so "cpu" for the Whisper fallback does not
+# read as "no GPU found".
+pk_gpu="$(bash scripts/backend.sh --parakeet)"
+if [[ "$pk_gpu" != none ]]; then
+    echo "==> Speech (Parakeet): GPU found, building for $pk_gpu, plus a CPU copy to compare"
+else
+    echo "==> Speech (Parakeet): no usable GPU or GPU build tools, building for the CPU"
+fi
+echo "==> Fallback (Whisper): $backend"
+echo "==> Building the app …"
 if [[ -n "$features" ]]; then
     cargo build --release --features "$features"
 else
@@ -83,7 +92,6 @@ FLUIDSIREN_BACKEND="$backend" bash scripts/backend.sh --verify target/release/fl
 # Parakeet (the default speech model) runs in parakeet.cpp, loaded at runtime:
 # a CPU copy always, plus a GPU copy (CUDA or Vulkan) when this machine has a
 # GPU and the build tools. The app times both on first start.
-pk_gpu="$(bash scripts/backend.sh --parakeet)"
 bash scripts/build-parakeet.sh cpu
 if [[ "$pk_gpu" != none ]]; then
     if ! bash scripts/build-parakeet.sh "$pk_gpu"; then
@@ -135,7 +143,9 @@ echo "==> Installed Parakeet engine to $pkdir (GPU: $pk_gpu)"
 # dictation does not wait for them. Runs the installed binary: the stored
 # choice is keyed to the installed GPU library.
 echo "==> Preparing Parakeet (one-time download, up to 1.4 GB) …"
-if ! "$bindir/fluidsiren" --prepare; then
+prepare_log="$(mktemp)"
+trap 'rm -f "$prepare_log"' EXIT
+if ! "$bindir/fluidsiren" --prepare | tee "$prepare_log"; then
     echo "!!  Parakeet prepare failed; the app will retry on first use" >&2
 fi
 
@@ -229,10 +239,16 @@ if [[ "${NO_START:-}" != 1 ]]; then
     bash scripts/restart-app.sh "$bindir/fluidsiren" 9>&- || true
 fi
 
+# "tdt-0.6b-v3-q8_0 on gpu", from the measurement above.
+speech="$(sed -n 's/^==> Parakeet ready: //p' "$prepare_log")"
+speech="${speech:-not ready yet; the app retries on first use}"
+[[ "$speech" == *" on gpu" ]] && speech+=" ($pk_gpu)"
+
 cat <<EOF
 
-Done ($backend build). Start it by hand with:  fluidsiren
-  • Speech model "auto" picks Parakeet v3 for this GPU (see Settings)
+Done. Start it by hand with:  fluidsiren
+  • Speech (Parakeet): $speech
+  • Fallback (Whisper): $backend
   • KDE binds the hotkey from Settings (default F12)
   • optional: Ollama cleans up transcripts when enabled in Settings
     (set up above if it succeeded; otherwise run scripts/setup-ollama.sh --user)
