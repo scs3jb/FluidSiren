@@ -151,7 +151,8 @@ options, not part of the automated suite.
 | `parakeet_device` | `auto` | `auto` (time GPU and CPU once, keep the faster) \| `gpu` \| `cpu` |
 | `whisper_model` | `large-v3-turbo-q5_0` (GPU build), `base.en` (CPU) | any whisper.cpp ggml name (`tiny.en`, `small.en`, `large-v3`, …) |
 | `language` | `en` | Whisper only: or `auto`, `es`, … (Parakeet finds the language itself) |
-| `remove_fillers` | `true` | drop "uh", "uhm", "erm", "hmm", and in English text also "um", "ah", "er", "eh". In other languages "um" goes only before a comma or full stop, since it is a word in German and Portuguese ([`src/fillers.rs`](src/fillers.rs)) |
+| `unload_after_secs` | `60` | unload the speech model after this many idle seconds, to free GPU memory; `0` keeps it loaded |
+| `remove_fillers` | `true` | drop words said twice by mistake ("the um the"; English only) and "uh", "uhm", "erm", "hmm", and in English text also "um", "ah", "er", "eh". In other languages "um" goes only before a comma or full stop, since it is a word in German and Portuguese ([`src/fillers.rs`](src/fillers.rs)) |
 | `format_numbers` | `true` | on: "twenty three" becomes "23"; off: "23" becomes "twenty-three". A lone "one", and "first" to "third" outside dates, stay words. English only ([`src/numbers.rs`](src/numbers.rs)) |
 | `format_dates` | `true` | the same for days and years: "the twentieth" and "the 20th", "nineteen eighty four" and "1984" |
 | `enhance` | `false` | Ollama cleanup pass |
@@ -189,6 +190,31 @@ flowchart LR
 - **Whisper** — `whisper.cpp`; 99 languages; set `language` for non-English.
 - If parakeet.cpp cannot load, the app falls back to the older English-only
   Parakeet v2 (sherpa-onnx, CPU), then to Whisper.
+
+### GPU memory
+
+```mermaid
+stateDiagram-v2
+  [*] --> Loaded: app starts
+  Loaded --> Unloaded: 60 s idle, helper process ends
+  Unloaded --> Loading: hotkey pressed, recording starts
+  Loading --> Loaded: about 1 s, while you speak
+```
+
+The model runs in a helper process ([`src/worker.rs`](src/worker.rs)). Ending it
+frees all its GPU memory. If the helper fails, for example because the GPU is
+full, that dictation runs on the CPU. Set the time with `unload_after_secs`.
+
+Measured 2026-12-23, Parakeet v3 f16 on an RTX 5090. The work buffer grows with
+the longest clip and stays that size until the helper ends:
+
+| State | GPU memory |
+|---|---|
+| Loaded, after a 10 s clip | 2.1 GB |
+| Loaded, after a 1 min clip | 2.5 GB |
+| Loaded, after a 4 min clip | 4.4 GB |
+| Model freed without ending the process | 0.6 GB |
+| Helper ended | 0 |
 
 On install (or first start) the app runs `fluidsiren --time-parakeet gpu|cpu` in child
 processes, keeps the faster copy, and stores the choice in

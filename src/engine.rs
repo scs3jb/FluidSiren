@@ -11,7 +11,7 @@ use crate::{enhance, inject};
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// State changes emitted by the engine (drive an overlay/tray in the UI milestone).
 #[derive(Clone, Debug)]
@@ -220,7 +220,30 @@ fn run(
         None => load_model(&rt, &config, &on_event, &phase),
     };
 
-    while let Ok(cmd) = cmd_rx.recv() {
+    // Whether the model may be in memory.
+    let mut awake = true;
+    loop {
+        let unload_after = Duration::from_secs(config.unload_after_secs);
+        let cmd = if awake && current.is_none() && !unload_after.is_zero() {
+            match cmd_rx.recv_timeout(unload_after) {
+                Ok(cmd) => cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(transcriber) = &transcriber {
+                        transcriber.release();
+                        tracing::info!("speech model unloaded after {}s idle", unload_after.as_secs());
+                    }
+                    awake = false;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match cmd_rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            }
+        };
+        awake = true;
         match cmd {
             Command::LoadModel => {
                 if let Ok(latest) = Config::load() {
@@ -244,6 +267,10 @@ fn run(
                     let level = r.level();
                     current = Some(r);
                     on_event(EngineEvent::Recording(level));
+                    // Load the model while the user speaks.
+                    if let Some(transcriber) = &transcriber {
+                        transcriber.wake();
+                    }
                 }
                 Err(e) => {
                     {
@@ -469,6 +496,38 @@ mod tests {
         );
         engine.shutdown();
         assert!(freed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// Counts how often the model was released.
+    struct Released(Arc<AtomicU32>);
+
+    impl crate::asr::Transcriber for Released {
+        fn transcribe(&self, _: &[f32]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn release(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Reported 2026-12-23: the idle app held 8 GB of GPU memory.
+    #[test]
+    fn idle_model_is_released_once_and_only_when_asked() {
+        for (unload_after_secs, expected) in [(1, 1), (0, 0)] {
+            let config = Config { unload_after_secs, ..Config::default() };
+            let released = Arc::new(AtomicU32::new(0));
+            let model =
+                LoadedTranscriber::from_parts(config.clone(), Box::new(Released(released.clone())));
+            let engine = DictationEngine::spawn(
+                Arc::new(Mutex::new(config)),
+                Some(model),
+                Box::new(|_| {}),
+                false,
+            );
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), expected);
+            engine.shutdown();
+        }
     }
 
     #[test]

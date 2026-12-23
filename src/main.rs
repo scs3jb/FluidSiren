@@ -22,6 +22,7 @@ mod parakeet;
 mod parakeet_cpp;
 mod scope;
 mod ui;
+mod worker;
 
 use anyhow::{anyhow, Result};
 use config::Config;
@@ -60,6 +61,11 @@ fn main() -> Result<()> {
             return Err(anyhow!("usage: fluidsiren --time-parakeet gpu|cpu <model.gguf>"));
         };
         return parakeet_cpp::time_main(kind, std::path::Path::new(model));
+    }
+
+    // Child process that holds the speech model (`worker.rs`).
+    if args.first().map(String::as_str) == Some("--speech-worker") {
+        return worker::worker_main();
     }
 
     // Installer step: download the model "auto" picks and time GPU against CPU.

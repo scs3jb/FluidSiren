@@ -21,7 +21,10 @@ pub struct Config {
     pub whisper_model: String,
     /// Language hint for whisper ("en", "auto", ...).
     pub language: String,
-    /// Drop spoken fillers ("uh", "um", "ah") from transcripts (`fillers.rs`).
+    /// Unload the speech model after this many idle seconds, to free GPU
+    /// memory; it loads again when a recording starts. 0 keeps it loaded.
+    pub unload_after_secs: u64,
+    /// Drop repeated words and spoken fillers ("uh", "um", "ah") from transcripts (`fillers.rs`).
     pub remove_fillers: bool,
     /// Write numbers in digits ("23"); off writes them in words (`numbers.rs`).
     pub format_numbers: bool,
@@ -66,6 +69,7 @@ impl Default for Config {
             parakeet_device: "auto".to_string(),
             whisper_model: default_whisper_model().to_string(),
             language: "en".to_string(),
+            unload_after_secs: 60,
             remove_fillers: true,
             format_numbers: true,
             format_dates: true,

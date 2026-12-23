@@ -24,9 +24,10 @@ src/
   asr.rs         Transcriber trait + Whisper provider (whisper-rs) + load_transcriber factory
   parakeet_cpp.rs Parakeet v3 (default) via parakeet.cpp, dlopen'd from a GPU or CPU
                  libparakeet.so (scripts/build-parakeet.sh); times GPU vs CPU once
+  worker.rs      runs the model in a child process; ends it when idle to free the GPU
   parakeet.rs    older Parakeet v2 via sherpa-onnx (feature "parakeet"); fallback only
   enhance.rs     Ollama cleanup pass (graceful fallback if absent)
-  fillers.rs     drops "uh"/"um"/"ah" from transcripts before the Ollama pass
+  fillers.rs     drops "uh"/"um"/"ah" and repeated words, before the Ollama pass
   numbers.rs     numbers and dates to digits or words, after the Ollama pass
   inject.rs      clipboard delivery, Hyprland paste / KDE typing, and isolated tests
   hotkey.rs      global hotkey: portal (ashpd) self-bind + evdev fallback; live re-bind
@@ -148,6 +149,8 @@ this is the primary dev/test target.
   `dev.altic.FluidSiren`.
 - Adding an ASR model = a new provider behind the engine's transcribe step; keep
   Whisper as the always-available fallback.
+- The speech model runs only in the `--speech-worker` child (`src/worker.rs`).
+  Never load it in the tray app: CUDA keeps ~560 MB until the process ends.
 - parakeet.cpp: each `libparakeet.so` copy statically links its own ggml with
   hidden symbols, so it can load next to whisper.cpp's ggml and next to the
   other copy. Keep `--exclude-libs,ALL` in `scripts/build-parakeet.sh`. Call

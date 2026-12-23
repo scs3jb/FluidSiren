@@ -45,11 +45,17 @@
 - [x] Remove "uh"/"um" fillers from transcripts (Jacob, 2026-12-20).
 - [x] Remove more fillers: "um" with no comma after it, "ah", "er", "eh"
       (Jacob, 2026-12-23). `src/fillers.rs`.
+- [x] Remove words said twice by mistake: "the um the um the" (Jacob,
+      2026-12-23). `src/fillers.rs`.
+- [x] Free the GPU memory when idle; it held up to 8 GB (Jacob, 2026-12-23).
+      `src/worker.rs`; numbers in README "GPU memory".
 - [x] Settings "numbers as digits" and "dates as digits", on by default; off
       writes them in words (Jacob, 2026-12-22). `src/numbers.rs`.
 
 ## Not verified
 
+- Idle unload in the tray app with a real hotkey and mic, and on Vulkan (the
+  helper process, unload, reload and CPU retry were tested on CUDA).
 - The two number and date checkboxes in the Settings window (needs a person; all
   four on/off pairs were checked with `--file` on synthetic speech).
 - Settings window with the new "auto" option and the hidden Whisper boxes

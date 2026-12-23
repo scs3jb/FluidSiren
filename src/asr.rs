@@ -16,10 +16,14 @@ const HF_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main
 /// audio. `Send` so the engine can own it on its worker thread.
 pub trait Transcriber: Send {
     fn transcribe(&self, audio_16k_mono: &[f32]) -> Result<String>;
+    /// Start loading a released model, without waiting for it.
+    fn wake(&self) {}
+    /// Give back the model's memory. The next `transcribe` loads it again.
+    fn release(&self) {}
 }
 
 /// Where a speech model is on its way to being usable, reported while loading.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ModelStatus {
     /// Fetching the model; `percent` is `None` when the size is unknown.
     Downloading { model: String, percent: Option<u8> },
@@ -39,10 +43,13 @@ pub struct LoadedTranscriber {
 impl LoadedTranscriber {
     pub async fn load(config: &Config, progress: Progress<'_>) -> Result<Self> {
         let config = resolve(config, crate::parakeet_cpp::gpu_backend().as_deref());
-        Ok(Self {
-            inner: load_transcriber(&config, progress).await?,
-            config,
-        })
+        // Tests load in this process: the test binary has no worker mode.
+        let inner = if cfg!(test) {
+            load_transcriber(&config, progress).await?
+        } else {
+            Box::new(crate::worker::Worker::load(&config, progress)?)
+        };
+        Ok(Self { inner, config })
     }
 
     /// Load the model `config` selects if it differs from the current one.
@@ -74,6 +81,16 @@ impl LoadedTranscriber {
         self.inner.transcribe(audio)
     }
 
+    /// See [`Transcriber::wake`].
+    pub fn wake(&self) {
+        self.inner.wake();
+    }
+
+    /// See [`Transcriber::release`].
+    pub fn release(&self) {
+        self.inner.release();
+    }
+
     /// Wrap a stand-in model, for tests that must not load a real one.
     #[cfg(test)]
     pub fn from_parts(config: Config, inner: Box<dyn Transcriber>) -> Self {
@@ -96,7 +113,7 @@ fn resolve(config: &Config, gpu_backend: Option<&str>) -> Config {
 /// Build the transcriber selected by `config.provider`, downloading its model on
 /// first use. If Parakeet cannot load, falls back to the older sherpa-onnx
 /// Parakeet (when built in), then to Whisper.
-async fn load_transcriber(cfg: &Config, progress: Progress<'_>) -> Result<Box<dyn Transcriber>> {
+pub async fn load_transcriber(cfg: &Config, progress: Progress<'_>) -> Result<Box<dyn Transcriber>> {
     if cfg.provider == "parakeet" {
         match crate::parakeet_cpp::ParakeetCpp::load(cfg, progress).await {
             Ok(p) => return Ok(Box::new(p)),
