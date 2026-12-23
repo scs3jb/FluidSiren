@@ -54,8 +54,8 @@
 
 ## Not verified
 
-- Idle unload in the tray app with a real hotkey and mic, and on Vulkan (the
-  helper process, unload, reload and CPU retry were tested on CUDA).
+- Idle unload on Vulkan (AMD laptop). On CUDA it works in the tray app with a
+  real hotkey and mic (Jacob, 2026-12-23).
 - The two number and date checkboxes in the Settings window (needs a person; all
   four on/off pairs were checked with `--file` on synthetic speech).
 - Settings window with the new "auto" option and the hidden Whisper boxes
