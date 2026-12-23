@@ -155,18 +155,19 @@ pub fn format_numbers(text: &str, numbers: bool, dates: bool) -> String {
 
 /// Rough check by common short words. "ten" is a Polish and Czech word, and
 /// English number words do not belong in a Spanish sentence.
-fn is_english(text: &str) -> bool {
+pub fn is_english(text: &str) -> bool {
     const ENGLISH: [&str; 34] = [
         "the", "and", "of", "to", "is", "it", "we", "i", "you", "have", "has", "for", "on", "at",
         "that", "this", "are", "was", "with", "be", "my", "by", "or", "there", "about", "from",
         "they", "he", "she", "not", "our", "were", "will", "an",
     ];
-    const OTHER: [&str; 53] = [
+    const OTHER: [&str; 69] = [
         "el", "la", "los", "las", "de", "del", "que", "y", "en", "un", "una", "es", "con", "por",
         "para", "tengo", "le", "les", "des", "du", "et", "est", "une", "je", "nous", "il", "der",
         "das", "und", "ist", "ein", "eine", "wir", "ich", "um", "mit", "het",
         "een", "van", "ik", "di", "che", "sono", "os", "uma", "em", "jest", "na", "się",
-        "nie", "se", "och", "att",
+        "nie", "se", "och", "att", "eu", "ele", "ela", "tenho", "tem", "foi", "isso", "mais",
+        "uns", "uhr", "geht", "kommt", "nicht", "auf", "zu", "sie",
     ];
     let (mut english, mut other) = (0, 0);
     for word in text.to_lowercase().split(|c: char| !c.is_alphabetic()) {
@@ -224,7 +225,7 @@ fn trim_punctuation(raw: &str) -> (&str, &str, &str) {
     (lead, bare, &core[bare.len()..])
 }
 
-fn is_number_word(w: &str) -> bool {
+pub fn is_number_word(w: &str) -> bool {
     small(w).is_some() || w == "hundred" || scale(w).is_some() || ordinal_base(w).is_some()
 }
 

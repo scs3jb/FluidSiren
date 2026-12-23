@@ -151,7 +151,7 @@ options, not part of the automated suite.
 | `parakeet_device` | `auto` | `auto` (time GPU and CPU once, keep the faster) \| `gpu` \| `cpu` |
 | `whisper_model` | `large-v3-turbo-q5_0` (GPU build), `base.en` (CPU) | any whisper.cpp ggml name (`tiny.en`, `small.en`, `large-v3`, …) |
 | `language` | `en` | Whisper only: or `auto`, `es`, … (Parakeet finds the language itself) |
-| `remove_fillers` | `true` | drop "uh", "uhm", "erm", "hmm"; "um" only before a comma or full stop, since it is a word in German and Portuguese ([`src/fillers.rs`](src/fillers.rs)) |
+| `remove_fillers` | `true` | drop "uh", "uhm", "erm", "hmm", and in English text also "um", "ah", "er", "eh". In other languages "um" goes only before a comma or full stop, since it is a word in German and Portuguese ([`src/fillers.rs`](src/fillers.rs)) |
 | `format_numbers` | `true` | on: "twenty three" becomes "23"; off: "23" becomes "twenty-three". A lone "one", and "first" to "third" outside dates, stay words. English only ([`src/numbers.rs`](src/numbers.rs)) |
 | `format_dates` | `true` | the same for days and years: "the twentieth" and "the 20th", "nineteen eighty four" and "1984" |
 | `enhance` | `false` | Ollama cleanup pass |

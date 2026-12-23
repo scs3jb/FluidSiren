@@ -21,7 +21,7 @@ pub struct Config {
     pub whisper_model: String,
     /// Language hint for whisper ("en", "auto", ...).
     pub language: String,
-    /// Drop spoken fillers ("uh", "um") from transcripts (`fillers.rs`).
+    /// Drop spoken fillers ("uh", "um", "ah") from transcripts (`fillers.rs`).
     pub remove_fillers: bool,
     /// Write numbers in digits ("23"); off writes them in words (`numbers.rs`).
     pub format_numbers: bool,

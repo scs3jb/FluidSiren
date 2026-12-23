@@ -43,6 +43,8 @@
       dictation). Installer downloads the model and runs the timing; the app
       loads a new model when Settings is saved, not at the next dictation.
 - [x] Remove "uh"/"um" fillers from transcripts (Jacob, 2026-12-20).
+- [x] Remove more fillers: "um" with no comma after it, "ah", "er", "eh"
+      (Jacob, 2026-12-23). `src/fillers.rs`.
 - [x] Settings "numbers as digits" and "dates as digits", on by default; off
       writes them in words (Jacob, 2026-12-22). `src/numbers.rs`.
 
