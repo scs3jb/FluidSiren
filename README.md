@@ -22,14 +22,18 @@ cleanup pass and a live waveform overlay. Nothing leaves your machine.
 git clone https://github.com/scs3jb/FluidSiren && cd FluidSiren
 scripts/install.sh                 # picks CUDA / Vulkan / CPU for this machine
 ENABLE_AUTOSTART=1 scripts/install.sh   # …and start at login
-fluidsiren                         # runs in the system tray
+NO_START=1 scripts/install.sh      # …and don't start or restart the app
 ```
 
 `install.sh` builds both binaries into `~/.local/bin` and installs the desktop
 entry (required for the hotkey portal). For a system package on Arch, see
 [`packaging/PKGBUILD`](packaging/PKGBUILD).
 
-On first run it downloads a Whisper model (`base.en`, ~142 MB) to
+To update, run `git pull && scripts/install.sh`. It ends by restarting the tray
+app, or starting it. An old config that still has the first default (Whisper
+`base.en`) moves to `auto`; a model you picked yourself stays.
+
+The installer downloads the speech model to
 `~/.local/share/fluidsiren/models/`. Config is `~/.config/fluidsiren/config.toml`.
 
 To uninstall, run [`scripts/uninstall.sh`](scripts/uninstall.sh) (add `--purge`

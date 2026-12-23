@@ -145,6 +145,9 @@ async fn ensure_whisper_model(cfg: &Config, progress: Progress<'_>) -> Result<st
     if path.exists() {
         return Ok(path);
     }
+    let Some(_lock) = lock_download(&path)? else {
+        return Ok(path);
+    };
     let url = format!("{HF_BASE}/ggml-{}.bin", cfg.whisper_model);
     eprintln!(
         "Downloading whisper model '{}' (one-time)...",
@@ -175,6 +178,27 @@ async fn ensure_whisper_model(cfg: &Config, progress: Progress<'_>) -> Result<st
     tokio::fs::rename(&tmp, &path).await?;
     eprintln!("Saved model to {}", path.display());
     Ok(path)
+}
+
+/// Lock `<path>.part` so only one process downloads `path` at a time. Waits for
+/// another download; `None` means it finished and `path` is ready.
+pub(crate) fn lock_download(path: &Path) -> Result<Option<std::fs::File>> {
+    let tmp = path.with_extension("part");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&tmp)
+        .with_context(|| format!("opening {}", tmp.display()))?;
+    if file.try_lock().is_err() {
+        eprintln!("Waiting for another FluidSiren to download {}...", path.display());
+        file.lock().context("waiting for another download")?;
+    }
+    if path.exists() {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(None);
+    }
+    Ok(Some(file))
 }
 
 /// Stream an HTTP response body to `path` chunk-by-chunk so a large download never
@@ -318,6 +342,28 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("cpufreq")).unwrap();
         assert_eq!(super::physical_cores(tmp.path()), Some(2));
         assert_eq!(super::physical_cores(&tmp.path().join("missing")), None);
+    }
+
+    /// Seen 2026-12-23: two installers wrote the same `.part` file, and the
+    /// slower one failed with "No such file or directory".
+    #[test]
+    fn a_second_download_waits_for_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("model.gguf");
+        let part = tmp.path().join("model.part");
+        let first = super::lock_download(&path).unwrap().expect("nobody else downloads");
+        let second = std::thread::spawn({
+            let path = path.clone();
+            move || super::lock_download(&path).unwrap().is_none()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!second.is_finished());
+        std::fs::write(&part, "model").unwrap();
+        std::fs::rename(&part, &path).unwrap();
+        drop(first);
+        assert!(second.join().unwrap(), "the second must use the finished file");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "model");
+        assert!(!part.exists());
     }
 
     #[test]

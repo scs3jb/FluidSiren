@@ -7,6 +7,7 @@
 #   scripts/install.sh cpu|cuda|vulkan      # force one
 #   scripts/install.sh --build-only [...]   # build and check, don't install
 #   ENABLE_AUTOSTART=1 scripts/install.sh   # also start at login
+#   NO_START=1 scripts/install.sh           # don't start or restart the app
 set -euo pipefail
 
 build_only=0
@@ -14,6 +15,14 @@ if [[ "${1:-}" == "--build-only" ]]; then build_only=1; shift; fi
 backend="${1:-auto}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here"
+
+# One installer at a time: two would build and download over each other.
+mkdir -p target
+exec 9>target/install.lock
+if ! flock -n 9; then
+    echo "==> Another install is running; waiting for it to finish …"
+    flock -w 3600 9 || { echo "!!  Gave up after an hour" >&2; exit 1; }
+fi
 
 # bindgen (whisper-rs-sys, sherpa-rs-sys) needs libclang. Some distros (Fedora)
 # ship only a versioned libclang.so.N that clang-sys doesn't discover, and
@@ -184,7 +193,7 @@ else
     echo "==> Setting up optional Ollama enhancement (best-effort; SKIP_OLLAMA=1 to skip)…"
     # Non-fatal by construction: a command in an `if` condition is exempt from
     # errexit, so whatever the setup script does, the install continues.
-    if bash "$here/scripts/setup-ollama.sh" "${ollama_args[@]}"; then
+    if bash "$here/scripts/setup-ollama.sh" "${ollama_args[@]}" 9>&-; then
         : # set up successfully
     else
         echo "!!  Ollama setup didn't finish — that's fine; FluidSiren works without it." >&2
@@ -215,9 +224,14 @@ case ":$PATH:" in
     *) echo "!!  $bindir is not on your PATH — add it to use 'fluidsiren' directly." ;;
 esac
 
+if [[ "${NO_START:-}" != 1 ]]; then
+    # 9>&-: the app must not hold the install lock.
+    bash scripts/restart-app.sh "$bindir/fluidsiren" 9>&- || true
+fi
+
 cat <<EOF
 
-Done ($backend build). Run:  fluidsiren
+Done ($backend build). Start it by hand with:  fluidsiren
   • Speech model "auto" picks Parakeet v3 for this GPU (see Settings)
   • KDE binds the hotkey from Settings (default F12)
   • optional: Ollama cleans up transcripts when enabled in Settings

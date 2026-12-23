@@ -255,6 +255,9 @@ pub fn describe_auto() -> String {
 /// Body of `fluidsiren --prepare`, run by the installer: download the model
 /// "auto" picks and time GPU against CPU, so the first dictation does not.
 pub fn prepare_main() -> Result<()> {
+    if Config::move_old_default_to_auto()? {
+        println!("==> Speech model setting: Whisper base.en (the old default) is now \"auto\"");
+    }
     let mut cfg = Config::default();
     cfg.parakeet_model = auto_model(gpu_backend().as_deref()).to_string();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -411,6 +414,9 @@ async fn ensure_model(name: &str, progress: Progress<'_>) -> Result<PathBuf> {
     if path.exists() {
         return Ok(path);
     }
+    let Some(_lock) = crate::asr::lock_download(&path)? else {
+        return Ok(path);
+    };
     let url = format!("{HF_BASE}/{name}.gguf");
     eprintln!("Downloading Parakeet model '{name}' (one-time)...");
     let resp = reqwest::get(&url).await.with_context(|| format!("GET {url}"))?;

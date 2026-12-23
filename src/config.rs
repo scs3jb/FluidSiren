@@ -112,6 +112,35 @@ impl Config {
         Ok(())
     }
 
+    /// Before Parakeet v3, new configs named Whisper base.en, which nobody had
+    /// picked. Switch such a file to "auto"; the installer calls this. Returns
+    /// whether it changed.
+    pub fn move_old_default_to_auto() -> Result<bool> {
+        let path = Self::config_path()?;
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Ok(false);
+        };
+        let Some(config) = Self::from_old_default(&text)? else {
+            return Ok(false);
+        };
+        config.save()?;
+        Ok(true)
+    }
+
+    /// The config in `text` set to "auto", if it holds the old default. Every
+    /// version since then also saves `parakeet_model`, so a file with that key
+    /// holds a real choice.
+    fn from_old_default(text: &str) -> Result<Option<Self>> {
+        let keys: toml::Table = toml::from_str(text)?;
+        let mut config: Self = toml::from_str(text)?;
+        let old = config.provider == "whisper"
+            && config.whisper_model == "base.en"
+            && keys.contains_key("provider")
+            && !keys.contains_key("parakeet_model");
+        config.provider = "auto".into();
+        Ok(old.then_some(config))
+    }
+
     pub fn config_path() -> Result<PathBuf> {
         Ok(dirs()?.config_dir().join("config.toml"))
     }
@@ -154,6 +183,22 @@ mod tests {
             "base.en"
         };
         assert_eq!(cfg.whisper_model, whisper);
+    }
+
+    #[test]
+    fn only_the_old_default_moves_to_auto() {
+        let old = "provider = \"whisper\"\nwhisper_model = \"base.en\"\nhotkey_key = \"F9\"\n";
+        let moved = Config::from_old_default(old).unwrap().unwrap();
+        assert_eq!((moved.provider.as_str(), moved.hotkey_key.as_str()), ("auto", "F9"));
+        for kept in [
+            "provider = \"whisper\"\nwhisper_model = \"small.en\"\n",
+            // Picked in Settings by a version that has Parakeet v3.
+            "provider = \"whisper\"\nwhisper_model = \"base.en\"\nparakeet_model = \"x\"\n",
+            "provider = \"auto\"\n",
+            "",
+        ] {
+            assert!(Config::from_old_default(kept).unwrap().is_none(), "{kept}");
+        }
     }
 
     #[test]

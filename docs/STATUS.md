@@ -49,6 +49,9 @@
       2026-12-23). `src/fillers.rs`.
 - [x] Free the GPU memory when idle; it held up to 8 GB (Jacob, 2026-12-23).
       `src/worker.rs`; numbers in README "GPU memory".
+- [x] `install.sh` leaves a working app (Jacob, 2026-12-23): one install and one
+      model download at a time, the old default Whisper `base.en` moves to
+      `auto`, and the app restarts or starts (`scripts/restart-app.sh`).
 - [x] Settings "numbers as digits" and "dates as digits", on by default; off
       writes them in words (Jacob, 2026-12-22). `src/numbers.rs`.
 
@@ -68,8 +71,6 @@
   368H) on 2026-12-23. `--time-parakeet` (8 s clip, q8_0): Vulkan 92 ms, CPU
   390 ms, so "auto" uses the GPU. `--file` gives the right text. Still to do:
   the tray app there with a real hotkey and mic.
-- Two installers at once download the model to the same `.part` file; the
-  slower one then fails its prepare step (seen 2026-12-23, file was intact).
 - Parakeet in the tray app with a real hotkey and mic (only `--file` mode and
   tests ran). Jacob's config says `provider = "whisper"`, so he must pick
   parakeet in Settings first.
